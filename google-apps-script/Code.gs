@@ -23,6 +23,7 @@ const SESSION_COLS = [
   "sets_completed",
   "total_sets",
   "total_volume_lb",
+  "program",
 ];
 
 const SET_COLS = [
@@ -37,6 +38,7 @@ const SET_COLS = [
   "weight_lb",
   "reps",
   "volume_lb",
+  "program",
 ];
 
 function doPost(e) {
@@ -84,6 +86,9 @@ function getTab(ss, name, cols) {
     sheet = ss.insertSheet(name);
     sheet.getRange(1, 1, 1, cols.length).setValues([cols]).setFontWeight("bold");
     sheet.setFrozenRows(1);
+  } else if (sheet.getRange(1, cols.length).getValue() === "") {
+    // Tab made by an older version of this script: label the newer column(s).
+    sheet.getRange(1, 1, 1, cols.length).setValues([cols]).setFontWeight("bold");
   }
   return sheet;
 }

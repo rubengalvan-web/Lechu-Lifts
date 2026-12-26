@@ -2,15 +2,17 @@ import React from "react";
 import { Download } from "lucide-react";
 import TrendChart from "./TrendChart.jsx";
 import SheetsSync from "./SheetsSync.jsx";
+import { sessionsFor, getProgram } from "../data/program.js";
 
 function formatShortDate(iso) {
   return new Date(iso).toLocaleDateString("en-US", { month: "numeric", day: "numeric" });
 }
 
 function historyToCSV(history) {
-  const header = ["date", "day", "title", "sets_completed", "total_sets", "volume_lb"];
+  const header = ["date", "program", "day", "title", "sets_completed", "total_sets", "volume_lb"];
   const rows = history.map((h) => [
     new Date(h.date).toISOString(),
+    getProgram(h.programId).name,
     h.dayLabel,
     h.dayTitle,
     h.setsCompleted,
@@ -34,20 +36,23 @@ function downloadCSV(history) {
 }
 
 export default function ProgressView({ history, program, colors, profile }) {
+  // Charts and the session list show the selected program; CSV export and
+  // Sheets sync always cover everything ever logged.
+  const sessions = sessionsFor(history, program.id);
   // history is stored newest-first; charts read left-to-right oldest->newest.
-  const chronological = [...history].reverse();
+  const chronological = [...sessions].reverse();
   const overallPoints = chronological.slice(-8).map((h) => ({
     label: formatShortDate(h.date),
     value: h.volume,
   }));
 
-  const days = Object.entries(program);
+  const days = Object.entries(program.days);
 
   return (
     <div className="px-5 py-4">
       <div className="mb-5">
         <div className="text-sm tracking-widest mb-2" style={{ color: colors.inkFaint }}>
-          TOTAL VOLUME · LAST 8 SESSIONS
+          {program.name.toUpperCase()} · VOLUME · LAST 8 SESSIONS
         </div>
         <TrendChart points={overallPoints} color={colors.rust} inkFaint={colors.inkFaint} />
       </div>
@@ -70,7 +75,10 @@ export default function ProgressView({ history, program, colors, profile }) {
                 .map((h) => ({ h, entry: (h.exercises || []).find((e) => e.id === ex.id) }))
                 .filter((x) => x.entry)
                 .slice(-6)
-                .map(({ h, entry }) => ({ label: formatShortDate(h.date), value: entry.volume }));
+                .map(({ h, entry }) => ({
+                  label: formatShortDate(h.date),
+                  value: ex.carry ? entry.topWeight : entry.volume,
+                }));
               const latest = points.length ? points[points.length - 1].value : 0;
               return (
                 <div key={ex.id} className="py-2 ruled-row">
@@ -79,7 +87,7 @@ export default function ProgressView({ history, program, colors, profile }) {
                       {ex.name}
                     </span>
                     <span className="text-[11px]" style={{ color: colors.inkFaint }}>
-                      {latest} lb vol
+                      {latest} lb {ex.carry ? "top" : "vol"}
                     </span>
                   </div>
                   <TrendChart points={points} color={colors.olive} inkFaint={colors.inkFaint} />
@@ -93,7 +101,7 @@ export default function ProgressView({ history, program, colors, profile }) {
       <div className="pt-2" style={{ borderTop: `2px solid ${colors.ink}` }}>
         <div className="flex items-center justify-between mb-2">
           <div className="text-sm tracking-widest" style={{ color: colors.inkFaint }}>
-            LOGGED SESSIONS
+            LOGGED SESSIONS · {sessions.length}
           </div>
           {history.length > 0 && (
             <button
@@ -101,17 +109,17 @@ export default function ProgressView({ history, program, colors, profile }) {
               className="flex items-center gap-1 text-[11px] px-2 py-1"
               style={{ color: colors.inkFaint, border: `1px solid ${colors.line}` }}
             >
-              <Download size={10} /> CSV
+              <Download size={10} /> CSV (ALL)
             </button>
           )}
         </div>
-        {history.length === 0 ? (
+        {sessions.length === 0 ? (
           <p className="text-sm italic" style={{ color: colors.inkFaint }}>
             Nothing logged yet. Finish a session to start your record.
           </p>
         ) : (
           <div className="space-y-2">
-            {history.slice(0, 8).map((h, i) => (
+            {sessions.slice(0, 8).map((h, i) => (
               <div key={i} className="flex items-center justify-between text-sm py-1.5 ruled-row">
                 <div>
                   <span className="stencil text-base mr-2" style={{ color: colors.olive }}>

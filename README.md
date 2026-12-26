@@ -1,12 +1,13 @@
 # Maceta
 
-A mobile-first PWA workout tracker for a 4-week, 3-day/week full-body strength program. "Field log" / military logbook look — cream paper, olive/rust/ink palette, stencil headers, rubber-stamp "COMPLETE" animation on finishing a session.
+A mobile-first PWA workout tracker for 3-day/week strength programs, with more than one program to switch between. "Field log" / military logbook look — cream paper, olive/rust/ink palette, stencil headers, rubber-stamp "COMPLETE" animation on finishing a session.
 
 Built with Vite + React + Tailwind, installable to your phone's home screen, works fully offline with no backend — all data lives in your browser's `localStorage` on your device.
 
 ## Features
 
 - Multiple local profiles — anyone can add their name and log their own workouts on the same device, no login required (see below)
+- Several programs: switch from the program bar in the header; each keeps its own weights, in-progress sessions and history
 - Day I / II / III tabs, each with its own exercise list, sets, weight/reps inputs
 - Progress bar + set-completion tracking per day
 - In-progress session is saved automatically as you go (switch days without losing data)
@@ -38,8 +39,11 @@ maceta/
     ├── index.css
     ├── App.jsx              # UI + logic (log view, profile switcher, view toggle)
     ├── data/
-    │   └── program.js        # <-- Edit this to change exercises/sets/reps/days
+    │   ├── program.js        # Program list + shared rules (rest, supersets, weeks)
+    │   └── programs/         # <-- Edit these to change exercises/sets/reps/days
     ├── components/
+    │   ├── ProgramPicker.jsx # Program switcher in the header
+    │   ├── ProgramGuide.jsx  # Week banner, warm-up checklist, program notes
     │   ├── ProgressView.jsx  # Progress tab: trend charts + session history + CSV export
     │   └── TrendChart.jsx    # Small dependency-free SVG bar chart
     └── lib/
@@ -47,9 +51,22 @@ maceta/
         └── profiles.js       # Local profile list + "current profile" helpers
 ```
 
+## Programs
+
+| Program | File | What it is |
+| --- | --- | --- |
+| **Raíz** | `src/data/programs/raiz.js` | 8 weeks, 60 min with warm-up. Two big lifts a day plus hips, core and back; recovery in weeks 5 and 8. |
+| **Full-Body Strength** | `src/data/programs/fullBody.js` | The original program (~45 min). |
+
+Tap the program bar under the title to switch. Nothing is deleted when you do. Sessions logged before programs existed count as Full-Body Strength.
+
+Raíz's week is counted in sessions (3 sessions = 1 week), so missed days pause the plan. Recovery weeks cap every exercise at 2 sets. The app opens on the next day in the rotation, and tells you to add 5 lb once every set of a lift hit the top of its range. "Start around" weights come from your best recent set of the matching lift in the other program.
+
+**Add a program:** copy a file in `src/data/programs/`, give it a new `id` and new exercise ids, and add it to `PROGRAMS` in `src/data/program.js`. Never change the ids of a program you have logged.
+
 ## Editing your workout program
 
-Open `src/data/program.js`. Each day is a key (`day1`, `day2`, `day3`, ...) with a `label`, `title`, `cooldown`, and `exercises` array, listed in the order you do them. Add, remove, or edit exercises there — no other file needs to change. Optional exercise fields (documented at the top of the file):
+Open the program's file in `src/data/programs/`. Each day is a key (`day1`, `day2`, `day3`, ...) with a `label`, `title`, `cooldown`, and `exercises` array, listed in the order you do them. Add, remove, or edit exercises there — no other file needs to change. Optional exercise fields (all documented at the top of `src/data/program.js`):
 
 - `timed: true` — time input (e.g. "40s") instead of weight/reps; `repsOnly: true` — reps only (bands/bodyweight)
 - `superset: "A1"` — shows "(Superset A1)" in the title; partners share the letter and sit next to each other
@@ -57,9 +74,9 @@ Open `src/data/program.js`. Each day is a key (`day1`, `day2`, `day3`, ...) with
 - `short: false` / `shortSets: 2` — hide the exercise, or use fewer sets, in **Short** mode
 - `tags: ["vmo"]` — VMO badge (the app warns in the console if no exercise has it)
 
-**Time budget:** each day is capped at 4 blocks (a straight-set main lift or a superset ≈ 10 min) to keep lifting at ~40–45 min. Rest rules are automatic: `main: true` lifts 2 min, other straight sets 90s, supersets no rest between partners and 75s after each round, fillers none. Each exercise note shows its rest. The **session clock** starts at your first checked set and turns red past 45:00; checking a set starts a **rest countdown** bar at the bottom (with what's next and a Skip button). Session length is saved in history.
+**Time budget (Full-Body Strength):** each day is capped at 4 blocks (a straight-set main lift or a superset ≈ 10 min) to keep lifting at ~40–45 min. Rest rules are automatic: `main: true` lifts 2 min, other straight sets 90s, supersets no rest between partners and 75s after each round, fillers none. Each exercise note shows its rest. The **session clock** starts at your first checked set and turns red past the program's `targetMinutes`; checking a set starts a **rest countdown** bar at the bottom (with what's next and a Skip button). Session length is saved in history.
 
-**Full / Short:** the toggle next to the set counter switches plans per profile. Short drops the optional accessories (Lat Pulldown, Plank, Pallof, Dead Bug) and trims incline press to 2 sets while keeping all back and VMO work.
+**Full / Short:** the toggle next to the set counter switches plans per profile. In Raíz, Short drops the second superset. In Full-Body Strength, Short drops the optional accessories (Lat Pulldown, Plank, Pallof, Dead Bug) and trims incline press to 2 sets while keeping all back and VMO work.
 
 ## Local development
 
@@ -136,8 +153,8 @@ If you edit the script later, redeploy via **Deploy → Manage deployments → E
 
 Columns (tabs and headers are created automatically):
 
-- **Sessions:** `session_id, logged_at, date, profile, day, day_title, sets_completed, total_sets, total_volume_lb`
-- **Sets:** `session_id, logged_at, date, profile, day, exercise_id, exercise, set_number, weight_lb, reps, volume_lb`
+- **Sessions:** `session_id, logged_at, date, profile, day, day_title, sets_completed, total_sets, total_volume_lb, program`
+- **Sets:** `session_id, logged_at, date, profile, day, exercise_id, exercise, set_number, weight_lb, reps, volume_lb, program`
 
 The URL and token live in your phone's localStorage, not in the repo. Anyone with both could write to your Sheet, so don't share them.
 

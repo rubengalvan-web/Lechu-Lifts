@@ -1,184 +1,112 @@
-// Workout program data — edit this file to change exercises, sets, reps, etc.
-// without touching any component/app logic.
+// Program list + the rules shared by every program.
 //
-// Each day is keyed (day1, day2, day3, ...) and rendered as a tab in that order.
-// Exercises are listed in the order you do them.
+// The workouts themselves live in ./programs/. To add a program: copy a file
+// there, give it a new `id` and new exercise ids, and add it to PROGRAMS.
+//
+// Program fields:
+//   id, name, tagline       -> id is saved with every session; never change it
+//   targetMinutes           -> session clock turns red past this
+//   fullNote, shortTime, shortKeeps -> text under the FULL / SHORT toggle
+//   warmup                  -> optional checklist [{ name, note }] for every day
+//                              (a day can add its own with `warmup`)
+//   weeks, afterBlock       -> optional week-by-week plan [{ phase, note, maxSets }]
+//   coach: true             -> opens on the next day in the rotation and says when
+//                              a lift has earned more weight
+//   notes                   -> optional "how to run it" list [{ title, text }]
+//   days                    -> { day1: { label, title, cooldown, exercises }, ... }
 //
 // Optional exercise fields:
 //   timed: true       -> text input for time (e.g. "40s") instead of weight/reps
 //   repsOnly: true    -> reps input only, no weight (bands, bodyweight)
-//   tags: ["vmo"]     -> VMO badge; startup check warns if the plan has none
+//   carry: true       -> weight + steps; charted by weight, adds no lb volume
+//   tags: ["vmo"]     -> VMO badge; startup check warns if a program has none
 //   superset: "A1"    -> shown as "(Superset A1)" in the title. Partners share
 //                        the letter and sit next to each other in the list.
 //   filler: "..."     -> done during another lift's rest, e.g. "between bench sets"
 //   main: true        -> main lift: 2 min rest (other straight sets get 90s)
 //   short: false      -> hidden in Short mode
 //   shortSets: 2      -> number of sets in Short mode
-//
-// Day-level `cooldown` is shown as a note after the last exercise.
+//   swap: "..."       -> what to do instead if a joint complains
+//   from: { id, pct } -> suggests a starting weight from another program's lift
 
-const CHEST_COOLDOWN = "Doorway pec stretch 2×30s per side · Foam-roller thoracic extension 60s";
+import { fullBody } from "./programs/fullBody.js";
+import { raiz } from "./programs/raiz.js";
 
-export const PROGRAM = {
-  day1: {
-    label: "DAY I",
-    title: "Squat Focus",
-    cooldown: CHEST_COOLDOWN,
-    exercises: [
-      {
-        id: "sq_tke",
-        name: "Terminal Knee Extensions (band)",
-        sets: 2,
-        reps: "15",
-        note: "VMO + knee stability · band on a rack post",
-        tags: ["vmo"],
-        filler: "between squat warm-up sets",
-      },
-      { id: "sq_back-squat", name: "Back Squat (or Goblet Squat)", sets: 3, reps: "8–10", note: "Main lift", main: true },
-      { id: "sq_bench", name: "Flat Bench Press (or Push-ups)", sets: 3, reps: "8–12", note: "Main lift", main: true },
-      {
-        id: "sq_pullapart",
-        name: "Band Pull-Aparts",
-        sets: 3,
-        reps: "15",
-        note: "Upper back / rear delts",
-        repsOnly: true,
-        filler: "between bench sets",
-      },
-      { id: "sq_row", name: "Dumbbell Bent-Over Row", sets: 3, reps: "8–12", note: "Horizontal pull", superset: "A1" },
-      {
-        id: "sq_ohp",
-        name: "Standing Overhead Press (barbell or DB)",
-        sets: 3,
-        reps: "8–10",
-        note: "Vertical push · front delts",
-        superset: "A2",
-      },
-      {
-        id: "sq_latpulldown",
-        name: "Lat Pulldown (or Pull-ups)",
-        sets: 3,
-        reps: "8–12",
-        note: "Vertical pull — lat width",
-        superset: "B1",
-        short: false,
-      },
-      {
-        id: "sq_plank",
-        name: "Plank",
-        sets: 3,
-        reps: "30–45s",
-        note: "Core bracing · on the floor by the machine",
-        timed: true,
-        superset: "B2",
-        short: false,
-      },
-    ],
-  },
-  day2: {
-    label: "DAY II",
-    title: "Hinge + Back",
-    cooldown: CHEST_COOLDOWN,
-    exercises: [
-      { id: "hg_rdl", name: "Romanian Deadlift", sets: 3, reps: "8–10", note: "Main lift", main: true },
-      {
-        id: "hg_pullapart",
-        name: "Band Pull-Aparts",
-        sets: 3,
-        reps: "15",
-        note: "Rear delts / upper back",
-        repsOnly: true,
-        filler: "between RDL sets",
-      },
-      {
-        id: "hg_neutralpull",
-        name: "Neutral-Grip Pulldown (or Chin-ups)",
-        sets: 3,
-        reps: "8–12",
-        note: "Back first today · vertical pull",
-      },
-      {
-        id: "hg_row",
-        name: "Single-Arm Dumbbell Row",
-        sets: 3,
-        reps: "8–12/side",
-        note: "Back thickness · bench by the rack",
-        superset: "A1",
-      },
-      {
-        id: "hg_spanish",
-        name: "Spanish Squat (band hold)",
-        sets: 3,
-        reps: "30–45s",
-        note: "Isometric · VMO + knee stability",
-        timed: true,
-        tags: ["vmo"],
-        superset: "A2",
-      },
-      {
-        id: "hg_incline",
-        name: "Incline Dumbbell Press",
-        sets: 3,
-        reps: "8–12",
-        note: "Chest",
-        superset: "B1",
-        shortSets: 2,
-      },
-      {
-        id: "hg_pallof",
-        name: "Pallof Press (band)",
-        sets: 3,
-        reps: "10/side",
-        note: "Anti-rotation core · band on the rack",
-        superset: "B2",
-        short: false,
-      },
-    ],
-  },
-  day3: {
-    label: "DAY III",
-    title: "Full-Body Power",
-    cooldown: CHEST_COOLDOWN,
-    exercises: [
-      { id: "pw_deadlift", name: "Trap Bar / Conventional Deadlift", sets: 3, reps: "6–8", note: "Main lift", main: true },
-      { id: "pw_cablerow", name: "Seated Cable Row", sets: 3, reps: "8–12", note: "Main pull" },
-      {
-        id: "pw_stepup",
-        name: "Step-ups (weighted)",
-        sets: 3,
-        reps: "10/leg",
-        note: "VMO — lock out at the top",
-        tags: ["vmo"],
-        superset: "A1",
-      },
-      {
-        id: "pw_deadbug",
-        name: "Dead Bug / Hanging Knee Raise",
-        sets: 3,
-        reps: "10–12",
-        note: "Anti-extension core · floor by the box",
-        superset: "A2",
-        short: false,
-      },
-      { id: "pw_facepull", name: "Face Pulls", sets: 3, reps: "12–15", note: "Rear delts / upper back", superset: "B1" },
-      {
-        id: "pw_latraise",
-        name: "Lateral Raise",
-        sets: 3,
-        reps: "12–15",
-        note: "Side delts · bring DBs to the cable",
-        superset: "B2",
-      },
-    ],
-  },
-};
+export const PROGRAMS = [raiz, fullBody];
+export const DEFAULT_PROGRAM_ID = fullBody.id;
+
+export function getProgram(id) {
+  return PROGRAMS.find((p) => p.id === id) || fullBody;
+}
 
 // Exercises for a day in the given mode ("full" | "short"), with Short-mode
 // set counts applied.
-export function exercisesFor(dayId, mode) {
-  return PROGRAM[dayId].exercises
+// `maxSets` caps every exercise during a recovery week (see `weeks`).
+export function exercisesFor(program, dayId, mode, maxSets) {
+  return program.days[dayId].exercises
     .filter((ex) => mode !== "short" || ex.short !== false)
-    .map((ex) => (mode === "short" && ex.shortSets ? { ...ex, sets: ex.shortSets } : ex));
+    .map((ex) => {
+      let sets = mode === "short" && ex.shortSets ? ex.shortSets : ex.sets;
+      if (maxSets) sets = Math.min(sets, maxSets);
+      return sets === ex.sets ? ex : { ...ex, sets };
+    });
+}
+
+// --- Programs in history ---------------------------------------------------
+// Sessions logged before programs existed have no programId: they all belong
+// to the original program.
+export function sessionsFor(history, programId) {
+  return history.filter((h) => (h.programId || DEFAULT_PROGRAM_ID) === programId);
+}
+
+// Which week of the block you're in. Counted in sessions (3 = one week), so a
+// missed week pauses the plan instead of skipping ahead.
+export function weekInfo(program, sessionCount) {
+  if (!program.weeks) return null;
+  const total = program.weeks.length;
+  const n = Math.floor(sessionCount / Object.keys(program.days).length) + 1;
+  if (n > total) return { ...program.afterBlock, number: total, total, done: true };
+  return { ...program.weeks[n - 1], number: n, total, done: false };
+}
+
+// Suggested starting weight for a lift that has a cousin in another program:
+// `from: { id, pct }` -> best top set of its last 4 sessions x pct (so one light
+// day doesn't drag it down). Stops once this program has its own weight.
+export function startingWeight(ex, history) {
+  if (!ex.from) return null;
+  const tops = (id) =>
+    history
+      .flatMap((h) => (h.exercises || []).filter((x) => x.id === id && x.topWeight > 0))
+      .slice(0, 4);
+  if (tops(ex.id).length) return null;
+  const recent = tops(ex.from.id);
+  if (!recent.length) return null;
+  const best = recent.reduce((a, b) => (b.topWeight > a.topWeight ? b : a));
+  return {
+    best: best.topWeight,
+    name: best.name.split(" (")[0],
+    start: Math.max(5, Math.round((best.topWeight * ex.from.pct) / 5) * 5),
+  };
+}
+
+// "You've earned more weight": true when every set of this lift last time was at
+// the same weight and hit the top of the rep range ("6–10" -> 10).
+export function earnedMore(ex, history) {
+  if (ex.timed || ex.repsOnly || ex.carry) return null;
+  const last = history.find((h) => (h.sets || []).some((s) => s.exerciseId === ex.id));
+  if (!last) return null;
+  const sets = last.sets.filter((s) => s.exerciseId === ex.id);
+  const top = Math.max(...(ex.reps.match(/\d+/g) || []).map(Number));
+  const w = Number(sets[0].weight);
+  const ok = sets.length >= 2 && w > 0 && sets.every((s) => Number(s.weight) === w && Number(s.reps) >= top);
+  return ok ? { from: w, reps: top } : null;
+}
+
+// Next day in the rotation, picking up after the last logged one.
+export function nextDay(program, history) {
+  const ids = Object.keys(program.days);
+  const last = sessionsFor(history, program.id)[0];
+  return last ? ids[(ids.indexOf(last.dayId) + 1) % ids.length] : ids[0];
 }
 
 // Title suffix: "(Superset A1)" only when a partner is also showing, or the
@@ -232,13 +160,13 @@ export function nextUp(ex, setIdx, visible) {
   return visible.slice(i + 1).find((e) => !e.filler) || null;
 }
 
-export const TARGET_MINUTES = 45;
-
-// Startup check: the plan should always include at least one VMO exercise.
-const hasVmo = Object.values(PROGRAM).some((d) => d.exercises.some((e) => e.tags && e.tags.includes("vmo")));
-if (!hasVmo && typeof console !== "undefined") {
-  console.warn("Maceta: no exercise in program.js is tagged 'vmo' — add at least one VMO-focused exercise.");
-}
+// Startup check: every program should include at least one VMO exercise.
+PROGRAMS.forEach((p) => {
+  const hasVmo = Object.values(p.days).some((d) => d.exercises.some((e) => e.tags && e.tags.includes("vmo")));
+  if (!hasVmo && typeof console !== "undefined") {
+    console.warn(`Maceta: no exercise in "${p.name}" is tagged 'vmo'. Add at least one VMO-focused exercise.`);
+  }
+});
 
 export const COLORS = {
   paper: "#EDE8DC",

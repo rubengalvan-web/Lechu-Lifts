@@ -1,18 +1,26 @@
 import React, { useState, useEffect, useCallback } from "react";
 import { Check, Dumbbell, ChevronRight, RotateCcw, Loader2, ChevronDown, Plus, Trash2 } from "lucide-react";
 import {
-  PROGRAM,
+  PROGRAMS,
+  DEFAULT_PROGRAM_ID,
+  getProgram,
+  sessionsFor,
+  weekInfo,
+  startingWeight,
+  earnedMore,
+  nextDay,
   COLORS,
   exercisesFor,
   titleSuffix,
   restFor,
   restLabel,
   nextUp,
-  TARGET_MINUTES,
 } from "./data/program.js";
 import RestBar, { fmtClock } from "./components/RestBar.jsx";
 import { storage } from "./lib/storage.js";
 import { listProfiles, saveProfiles, getCurrentProfileId, setCurrentProfileId, makeProfileId } from "./lib/profiles.js";
+import ProgramPicker from "./components/ProgramPicker.jsx";
+import { WeekBanner, WarmupList, ProgramNotes } from "./components/ProgramGuide.jsx";
 import ProgressView from "./components/ProgressView.jsx";
 import { getSheetsConfig, isConfigured, buildPayload, enqueue, flushQueue } from "./lib/sheets.js";
 
@@ -23,13 +31,24 @@ function scopedKey(profileId, key) {
   return `p:${profileId}:${key}`;
 }
 
+// The original program keeps its pre-programs keys ("active-session:day1"), so
+// weights saved before programs existed are still there. Others add their id.
+function dayKey(kind, programId, dayId) {
+  return programId === DEFAULT_PROGRAM_ID ? `${kind}:${dayId}` : `${kind}:${programId}:${dayId}`;
+}
+
+// Which day tab to open on.
+function openingDay(program, history) {
+  return program.coach ? nextDay(program, history) : "day1";
+}
+
 function emptySets(count) {
   return Array.from({ length: count }, () => ({ weight: "", reps: "", done: false }));
 }
 
-function emptyExercises(dayId) {
+function emptyExercises(program, dayId) {
   const out = {};
-  PROGRAM[dayId].exercises.forEach((ex) => {
+  program.days[dayId].exercises.forEach((ex) => {
     out[ex.id] = emptySets(ex.sets);
   });
   return out;
@@ -38,8 +57,8 @@ function emptyExercises(dayId) {
 // Keeps whatever weight/reps were last typed in, just unchecks the "done"
 // boxes — so next time this day comes up, last session's numbers are still
 // sitting there as a reminder instead of blank fields.
-function carryOverValues(exercisesObj, dayId) {
-  const base = emptyExercises(dayId);
+function carryOverValues(exercisesObj, program, dayId) {
+  const base = emptyExercises(program, dayId);
   const out = {};
   Object.keys(base).forEach((exId) => {
     const savedSets = exercisesObj[exId];
@@ -51,8 +70,8 @@ function carryOverValues(exercisesObj, dayId) {
 // Defensive merge for exercises the program picked up after a session was
 // already saved (e.g. a new exercise added to program.js) — fills in empty
 // defaults for anything missing from the stored session.
-function mergeWithDefaults(stored, dayId) {
-  const base = emptyExercises(dayId);
+function mergeWithDefaults(stored, program, dayId) {
+  const base = emptyExercises(program, dayId);
   if (!stored) return base;
   return { ...base, ...stored };
 }
@@ -74,8 +93,11 @@ export default function App() {
 
   // --- View / logging state ---
   const [view, setView] = useState("log"); // "log" | "progress"
+  const [programId, setProgramId] = useState(null); // null until the profile's choice is loaded
+  const program = getProgram(programId);
   const [selectedDay, setSelectedDay] = useState("day1");
-  const [exercises, setExercises] = useState(() => emptyExercises("day1"));
+  const [exercises, setExercises] = useState(() => emptyExercises(program, "day1"));
+  const [warmupDone, setWarmupDone] = useState([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [history, setHistory] = useState([]);
@@ -148,6 +170,7 @@ export default function App() {
     setProfiles(next);
     await saveProfiles(next);
     await setCurrentProfileId(id);
+    setProgramId(null);
     setCurrentProfileIdState(id);
     setNewProfileName("");
     setProfileMenuOpen(false);
@@ -160,6 +183,7 @@ export default function App() {
       setProfileMenuOpen(false);
       return;
     }
+    setProgramId(null);
     setCurrentProfileIdState(id);
     await setCurrentProfileId(id);
     setProfileMenuOpen(false);
@@ -173,58 +197,86 @@ export default function App() {
     setProfiles(next);
     await saveProfiles(next);
     await storage.delete(scopedKey(id, "history"));
-    for (const dayId of Object.keys(PROGRAM)) {
-      await storage.delete(scopedKey(id, `active-session:${dayId}`));
-      await storage.delete(scopedKey(id, `session-start:${dayId}`));
+    for (const p of PROGRAMS) {
+      for (const dayId of Object.keys(p.days)) {
+        for (const kind of ["active-session", "session-start", "warmup"]) {
+          await storage.delete(scopedKey(id, dayKey(kind, p.id, dayId)));
+        }
+      }
     }
     await storage.delete(scopedKey(id, "plan-mode"));
+    await storage.delete(scopedKey(id, "program"));
     if (currentProfileId === id) {
       const fallback = next[0].id;
+      setProgramId(null);
       setCurrentProfileIdState(fallback);
       await setCurrentProfileId(fallback);
     }
   }
 
-  // Load this profile's history and Full/Short preference once we know who's active.
+  // Load this profile's history, program and Full/Short preference once we know who's active.
   useEffect(() => {
     if (!currentProfileId) return;
     (async () => {
+      let loaded = [];
       try {
         const res = await storage.get(scopedKey(currentProfileId, "history"));
-        setHistory(res ? JSON.parse(res.value) : []);
+        loaded = res ? JSON.parse(res.value) : [];
       } catch {
-        setHistory([]);
+        loaded = [];
       }
+      setHistory(loaded);
       try {
         const m = await storage.get(scopedKey(currentProfileId, "plan-mode"));
         setMode(m && m.value === "short" ? "short" : "full");
       } catch {
         setMode("full");
       }
+      let chosen = null;
+      try {
+        chosen = await storage.get(scopedKey(currentProfileId, "program"));
+      } catch {
+        /* fall back to the original program */
+      }
+      const p = getProgram(chosen ? chosen.value : DEFAULT_PROGRAM_ID);
+      setSelectedDay(openingDay(p, loaded));
+      setProgramId(p.id);
     })();
   }, [currentProfileId]);
+
+  // Switching never touches saved data: each program has its own weights,
+  // in-progress sessions and history, waiting when you come back.
+  async function changeProgram(id) {
+    if (id === programId) return;
+    setLoading(true);
+    setSelectedDay(openingDay(getProgram(id), history));
+    setProgramId(id);
+    if (currentProfileId) await storage.set(scopedKey(currentProfileId, "program"), id);
+  }
 
   async function changeMode(next) {
     setMode(next);
     if (currentProfileId) await storage.set(scopedKey(currentProfileId, "plan-mode"), next);
   }
 
-  // Load active session whenever day or profile changes.
+  // Load active session whenever day, program or profile changes.
   useEffect(() => {
-    if (!currentProfileId) return;
+    if (!currentProfileId || !programId) return;
     let cancelled = false;
     setLoading(true);
     setRest(null);
     (async () => {
       try {
-        const res = await storage.get(scopedKey(currentProfileId, `active-session:${selectedDay}`));
-        const started = await storage.get(scopedKey(currentProfileId, `session-start:${selectedDay}`));
+        const res = await storage.get(scopedKey(currentProfileId, dayKey("active-session", programId, selectedDay)));
+        const started = await storage.get(scopedKey(currentProfileId, dayKey("session-start", programId, selectedDay)));
+        const warm = await storage.get(scopedKey(currentProfileId, dayKey("warmup", programId, selectedDay)));
         if (!cancelled) {
-          setExercises(mergeWithDefaults(res ? JSON.parse(res.value) : null, selectedDay));
+          setExercises(mergeWithDefaults(res ? JSON.parse(res.value) : null, program, selectedDay));
+          setWarmupDone(warm ? JSON.parse(warm.value) : []);
           setSessionStart(started ? Number(started.value) : null);
         }
       } catch {
-        if (!cancelled) setExercises(emptyExercises(selectedDay));
+        if (!cancelled) setExercises(emptyExercises(program, selectedDay));
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -232,21 +284,21 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [selectedDay, currentProfileId]);
+  }, [selectedDay, currentProfileId, programId]);
 
   const persist = useCallback(
     async (dayId, data) => {
       if (!currentProfileId) return;
       setSaving(true);
       try {
-        await storage.set(scopedKey(currentProfileId, `active-session:${dayId}`), JSON.stringify(data));
+        await storage.set(scopedKey(currentProfileId, dayKey("active-session", programId, dayId)), JSON.stringify(data));
       } catch {
         setError("Couldn't save — check your browser storage.");
       } finally {
         setSaving(false);
       }
     },
-    [currentProfileId]
+    [currentProfileId, programId]
   );
 
   function updateSet(exId, idx, field, value) {
@@ -257,14 +309,24 @@ export default function App() {
     });
   }
 
-  // Starts the session clock on the first checked set, and the rest countdown
-  // for the exercise that was just finished.
+  function startClock() {
+    if (sessionStart) return;
+    const t = Date.now();
+    setSessionStart(t);
+    storage.set(scopedKey(currentProfileId, dayKey("session-start", programId, selectedDay)), String(t));
+  }
+
+  function toggleWarmup(i) {
+    startClock();
+    const next = warmup.map((_, k) => (k === i ? !warmupDone[k] : Boolean(warmupDone[k])));
+    setWarmupDone(next);
+    storage.set(scopedKey(currentProfileId, dayKey("warmup", programId, selectedDay)), JSON.stringify(next));
+  }
+
+  // Starts the session clock on the first checked set (if the warm-up didn't
+  // already), and the rest countdown for the exercise that was just finished.
   function onSetDone(exId, idx) {
-    if (!sessionStart) {
-      const t = Date.now();
-      setSessionStart(t);
-      storage.set(scopedKey(currentProfileId, `session-start:${selectedDay}`), String(t));
-    }
+    startClock();
     const ex = visible.find((e) => e.id === exId);
     if (!ex) return;
     const seconds = restFor(ex, visible);
@@ -277,7 +339,9 @@ export default function App() {
   async function clearSessionClock() {
     setSessionStart(null);
     setRest(null);
-    await storage.delete(scopedKey(currentProfileId, `session-start:${selectedDay}`));
+    setWarmupDone([]);
+    await storage.delete(scopedKey(currentProfileId, dayKey("session-start", programId, selectedDay)));
+    await storage.delete(scopedKey(currentProfileId, dayKey("warmup", programId, selectedDay)));
   }
 
   function toggleDone(exId, idx) {
@@ -294,7 +358,10 @@ export default function App() {
   }
 
   // Only the exercises (and set counts) for the current Full/Short mode count.
-  const visible = exercisesFor(selectedDay, mode);
+  const programHistory = sessionsFor(history, program.id);
+  const week = weekInfo(program, programHistory.length);
+  const warmup = program.warmup ? [...program.warmup, ...(program.days[selectedDay].warmup || [])] : [];
+  const visible = exercisesFor(program, selectedDay, mode, week && week.maxSets);
   const setsFor = (ex) => (exercises[ex.id] || emptySets(ex.sets)).slice(0, ex.sets);
   const allSets = visible.flatMap(setsFor);
   const doneCount = allSets.filter((s) => s.done).length;
@@ -302,14 +369,14 @@ export default function App() {
   const pct = totalCount ? Math.round((doneCount / totalCount) * 100) : 0;
 
   async function completeWorkout() {
-    const day = PROGRAM[selectedDay];
+    const day = program.days[selectedDay];
 
     // Per-exercise breakdown so the Progress view can chart trends per lift,
     // not just a single total-volume number for the whole session.
     const exerciseBreakdown = visible.map((ex) => {
       const sets = setsFor(ex);
       const completed = sets.filter((s) => s.done);
-      const volume = completed.reduce((sum, s) => {
+      const volume = ex.carry ? 0 : completed.reduce((sum, s) => {
         const w = parseFloat(s.weight) || 0;
         const r = parseFloat(s.reps) || 0;
         return sum + w * r;
@@ -340,7 +407,7 @@ export default function App() {
           setNumber: i + 1,
           weight: Number.isFinite(w) ? w : "",
           reps: ex.timed ? s.reps : Number.isFinite(r) ? r : "",
-          volume: ex.timed || ex.repsOnly ? 0 : Math.round((Number.isFinite(w) ? w : 0) * (Number.isFinite(r) ? r : 0)),
+          volume: ex.timed || ex.repsOnly || ex.carry ? 0 : Math.round((Number.isFinite(w) ? w : 0) * (Number.isFinite(r) ? r : 0)),
         });
       });
     });
@@ -348,6 +415,9 @@ export default function App() {
     const summary = {
       id: makeProfileId(),
       date: new Date().toISOString(),
+      programId: program.id,
+      programName: program.name,
+      week: week ? week.number : null,
       dayId: selectedDay,
       dayLabel: day.label,
       dayTitle: day.title,
@@ -368,12 +438,12 @@ export default function App() {
     // Carry weight/reps forward into the next session for this day (just
     // clear the checkmarks) instead of wiping the fields blank, so the
     // numbers from today are still there next time as a reminder.
-    const carried = carryOverValues(exercises, selectedDay);
+    const carried = carryOverValues(exercises, program, selectedDay);
     setExercises(carried);
 
     try {
       await storage.set(scopedKey(currentProfileId, "history"), JSON.stringify(nextHistory));
-      await storage.set(scopedKey(currentProfileId, `active-session:${selectedDay}`), JSON.stringify(carried));
+      await storage.set(scopedKey(currentProfileId, dayKey("active-session", programId, selectedDay)), JSON.stringify(carried));
     } catch {
       setError("Saved locally, but couldn't sync to storage.");
     }
@@ -395,16 +465,16 @@ export default function App() {
   }
 
   function resetDay() {
-    const fresh = emptyExercises(selectedDay);
+    const fresh = emptyExercises(program, selectedDay);
     setExercises(fresh);
     persist(selectedDay, fresh);
     clearSessionClock();
   }
 
   const elapsedSec = sessionStart ? (now - sessionStart) / 1000 : 0;
-  const overTarget = elapsedSec > TARGET_MINUTES * 60;
+  const overTarget = elapsedSec > program.targetMinutes * 60;
 
-  const day = PROGRAM[selectedDay];
+  const day = program.days[selectedDay];
 
   const sharedStyle = `
     .stencil { font-family: 'Bebas Neue', 'IBM Plex Mono', sans-serif; letter-spacing: 0.04em; }
@@ -547,8 +617,15 @@ export default function App() {
             MACETA
           </h1>
           <p className="text-sm mt-1" style={{ color: COLORS.inkFaint }}>
-            4-week full-body program · 3 sessions/week
+            {program.tagline}
           </p>
+          <ProgramPicker
+            programs={PROGRAMS}
+            current={program}
+            history={history}
+            colors={COLORS}
+            onSelect={changeProgram}
+          />
         </div>
 
         {/* Log / Progress toggle */}
@@ -577,12 +654,12 @@ export default function App() {
         </div>
 
         {view === "progress" ? (
-          <ProgressView history={history} program={PROGRAM} colors={COLORS} profile={currentProfile} />
+          <ProgressView history={history} program={program} colors={COLORS} profile={currentProfile} />
         ) : (
           <>
             {/* Day tabs */}
             <div className="flex" style={{ borderBottom: `1px solid ${COLORS.line}` }}>
-              {Object.entries(PROGRAM).map(([id, d], i, arr) => {
+              {Object.entries(program.days).map(([id, d], i, arr) => {
                 const active = id === selectedDay;
                 return (
                   <button
@@ -595,12 +672,17 @@ export default function App() {
                       borderRight: i !== arr.length - 1 ? `1px solid ${COLORS.line}` : "none",
                     }}
                   >
-                    <div className="stencil text-xl leading-none">{d.label}</div>
+                    <div className="stencil text-xl leading-none">
+                      {d.label}
+                      {program.coach && id === nextDay(program, history) && " · NEXT"}
+                    </div>
                     <div className="text-[11px] mt-0.5 tracking-wide">{d.title.toUpperCase()}</div>
                   </button>
                 );
               })}
             </div>
+
+            <WeekBanner week={week} colors={COLORS} />
 
             {/* Progress bar */}
             <div className="px-5 py-3 flex items-center gap-3" style={{ borderBottom: `1px solid ${COLORS.line}` }}>
@@ -633,16 +715,27 @@ export default function App() {
 
             {/* Session clock */}
             <div
-              className="px-5 py-2 flex items-center justify-between text-xs tracking-wider"
+              className="px-5 py-2 flex items-center justify-between gap-3 text-xs tracking-wider"
               style={{ borderBottom: `1px solid ${COLORS.line}`, color: COLORS.inkFaint }}
             >
               <span>SESSION</span>
               {sessionStart ? (
                 <span className="tabular-nums" style={{ color: overTarget ? COLORS.rust : COLORS.ink }}>
-                  {fmtClock(elapsedSec)} / {TARGET_MINUTES}:00
+                  {fmtClock(elapsedSec)} / {program.targetMinutes}:00
                 </span>
               ) : (
-                <span>starts at your first set · target {TARGET_MINUTES} min</span>
+                <span className="flex items-center gap-2">
+                  {warmup.length > 0 ? `target ${program.targetMinutes} min` : `starts at your first set · target ${program.targetMinutes} min`}
+                  {warmup.length > 0 && (
+                    <button
+                      onClick={startClock}
+                      className="px-2 py-1"
+                      style={{ border: `1px solid ${COLORS.olive}`, color: COLORS.olive }}
+                    >
+                      START
+                    </button>
+                  )}
+                </span>
               )}
             </div>
 
@@ -653,26 +746,28 @@ export default function App() {
             >
               {mode === "full" ? (
                 <>
-                  <span style={{ color: COLORS.ink }}>FULL plan</span> · the complete workout, ~40–45 min. Busy
-                  day? Switch to SHORT.
+                  <span style={{ color: COLORS.ink }}>FULL plan</span> · {program.fullNote}
                 </>
               ) : (
                 <>
-                  <span style={{ color: COLORS.ink }}>SHORT plan</span> · ~30–35 min for busy days. Skips{" "}
-                  {PROGRAM[selectedDay].exercises
+                  <span style={{ color: COLORS.ink }}>SHORT plan</span> · {program.shortTime}. Skips{" "}
+                  {day.exercises
                     .filter((e) => e.short === false)
                     .map((e) => e.name.split(" (")[0])
                     .join(", ") || "nothing"}
-                  {PROGRAM[selectedDay].exercises.some((e) => e.shortSets)
-                    ? `; fewer sets of ${PROGRAM[selectedDay].exercises
+                  {day.exercises.some((e) => e.shortSets)
+                    ? `; fewer sets of ${day.exercises
                         .filter((e) => e.shortSets)
                         .map((e) => e.name.split(" (")[0])
                         .join(", ")}`
                     : ""}
-                  . Back and knee work stay.
+                  . {program.shortKeeps}
                 </>
               )}
             </div>
+
+            <ProgramNotes key={program.id} notes={program.notes} colors={COLORS} />
+            {!loading && <WarmupList items={warmup} done={warmupDone} onToggle={toggleWarmup} colors={COLORS} />}
 
             {/* Exercises */}
             <div className="px-5 py-2 relative">
@@ -685,6 +780,8 @@ export default function App() {
                   const sets = setsFor(ex);
                   const exDone = sets.every((s) => s.done);
                   const suffix = titleSuffix(ex, visible);
+                  const start = startingWeight(ex, history);
+                  const earned = program.coach && !(week && week.maxSets) ? earnedMore(ex, programHistory) : null;
                   return (
                     <div key={ex.id} className="py-3 ruled-row">
                       <div className="flex items-start justify-between mb-2">
@@ -710,6 +807,21 @@ export default function App() {
                             {ex.note} · target {ex.reps}
                             {restLabel(ex, visible) && ` · ${restLabel(ex, visible)}`}
                           </div>
+                          {start && (
+                            <div className="text-xs mt-0.5" style={{ color: COLORS.olive }}>
+                              Start around {start.start} lb · {start.name} best lately: {start.best} lb
+                            </div>
+                          )}
+                          {earned && (
+                            <div className="text-xs mt-0.5 font-semibold" style={{ color: COLORS.olive }}>
+                              ↑ All sets hit {earned.reps} at {earned.from} lb. Pain-free? Go up 5 lb.
+                            </div>
+                          )}
+                          {ex.swap && (
+                            <div className="text-xs mt-0.5" style={{ color: COLORS.steel }}>
+                              Swap · {ex.swap}
+                            </div>
+                          )}
                         </div>
                         {exDone && <Check size={16} color={COLORS.olive} />}
                       </div>
@@ -740,7 +852,7 @@ export default function App() {
                                 placeholder={`${ex.reps} reps`}
                                 value={s.reps}
                                 onChange={(e) => updateSet(ex.id, idx, "reps", e.target.value)}
-                                className="w-24 text-base px-1.5 py-1 bg-transparent"
+                                className="w-40 text-base px-1.5 py-1 bg-transparent"
                                 style={{ border: `1px solid ${COLORS.line}`, color: COLORS.ink }}
                               />
                             ) : !ex.timed ? (
@@ -760,7 +872,7 @@ export default function App() {
                                   placeholder={ex.reps}
                                   value={s.reps}
                                   onChange={(e) => updateSet(ex.id, idx, "reps", e.target.value)}
-                                  className="w-16 text-base px-1.5 py-1 bg-transparent"
+                                  className="w-32 text-base px-1.5 py-1 bg-transparent"
                                   style={{ border: `1px solid ${COLORS.line}`, color: COLORS.ink }}
                                 />
                               </>
@@ -770,7 +882,7 @@ export default function App() {
                                 placeholder={ex.reps}
                                 value={s.reps}
                                 onChange={(e) => updateSet(ex.id, idx, "reps", e.target.value)}
-                                className="w-24 text-base px-1.5 py-1 bg-transparent"
+                                className="w-40 text-base px-1.5 py-1 bg-transparent"
                                 style={{ border: `1px solid ${COLORS.line}`, color: COLORS.ink }}
                               />
                             )}

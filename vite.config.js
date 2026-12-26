@@ -19,7 +19,7 @@ export default defineConfig({
       manifest: {
         name: "Maceta",
         short_name: "Maceta",
-        description: "4-week full-body strength tracker — field log style workout logging.",
+        description: "Strength program tracker — field log style workout logging.",
         theme_color: "#3E4530",
         background_color: "#EDE8DC",
         display: "standalone",

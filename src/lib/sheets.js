@@ -8,6 +8,7 @@
 // - The script de-duplicates on session_id, so retries never create dupes.
 
 import { storage } from "./storage.js";
+import { getProgram } from "../data/program.js";
 
 const CONFIG_KEY = "sheets-config";
 const QUEUE_KEY = "sheets-queue";
@@ -53,6 +54,7 @@ export function buildPayload(profileName, entry) {
     date: localDate(entry.date),
     profile: profileName,
     day: entry.dayLabel,
+    program: getProgram(entry.programId).name,
   };
   const session = {
     ...common,
