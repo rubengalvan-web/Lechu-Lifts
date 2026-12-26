@@ -1,39 +1,75 @@
-import React from "react";
+import React, { useEffect, useRef, useState } from "react";
+import { clock } from "../lib/format.js";
 
-export function fmtClock(totalSeconds) {
-  const s = Math.max(0, Math.floor(totalSeconds));
-  const m = Math.floor(s / 60);
-  return `${m}:${String(s % 60).padStart(2, "0")}`;
+export function useNow(on, every = 250) {
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    if (!on) return undefined;
+    const tick = () => setNow(Date.now());
+    tick();
+    const t = setInterval(tick, every);
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      clearInterval(t);
+      document.removeEventListener("visibilitychange", tick);
+    };
+  }, [on, every]);
+  return now;
 }
 
-// Sticky bottom bar: counts down the rest after a set, then says GO.
-export default function RestBar({ rest, now, colors, onSkip }) {
+// Rest tray. Counts to a saved finish time, so it's still right after the
+// phone locks or the page reloads.
+export default function RestBar({ rest, onAdd, onSkip, onZero }) {
+  const now = useNow(Boolean(rest));
+  const rung = useRef(null);
+  const late = rest ? now - rest.endsAt : -1;
+
+  useEffect(() => {
+    if (!rest || late < 0 || rung.current === rest.endsAt) return;
+    rung.current = rest.endsAt;
+    if (late < 3000) onZero(); // not when coming back long after it ended
+  }, [rest, late, onZero]);
+
   if (!rest) return null;
-  const remaining = Math.ceil((rest.endsAt - now) / 1000);
-  const go = remaining <= 0;
+  const left = Math.max(0, Math.min(rest.total, Math.ceil((rest.endsAt - now) / 1000)));
+  const ready = left === 0;
+  const R = 24;
+  const C = 2 * Math.PI * R;
   return (
-    <div
-      className="fixed left-0 right-0 bottom-0 flex justify-center px-3 z-20"
-      style={{ paddingBottom: "calc(env(safe-area-inset-bottom) + 12px)" }}
-    >
-      <div
-        className="w-full max-w-md flex items-center justify-between px-4 py-3"
-        style={{ background: go ? colors.olive : colors.ink, color: colors.paper }}
-        role="status"
-        aria-live="polite"
-      >
-        <div className="min-w-0">
-          <div className="stencil text-3xl leading-none">{go ? "GO" : `REST ${fmtClock(remaining)}`}</div>
-          <div className="text-xs mt-1 truncate">Next: {rest.next}</div>
-        </div>
-        <button
-          onClick={onSkip}
-          className="text-sm px-3 py-1.5 shrink-0 ml-3"
-          style={{ border: `1px solid ${colors.paper}`, color: colors.paper }}
-        >
-          {go ? "CLOSE" : "SKIP"}
-        </button>
+    <div className="tray">
+      <svg className="ring" viewBox="0 0 58 58" aria-hidden="true">
+        <circle cx="29" cy="29" r={R} fill="none" stroke="#5d6350" strokeWidth="7" />
+        <circle
+          cx="29"
+          cy="29"
+          r={R}
+          fill="none"
+          stroke="#D4FF00"
+          strokeWidth="7"
+          strokeDasharray={C}
+          strokeDashoffset={ready ? 0 : C * (1 - left / rest.total)}
+          transform="rotate(-90 29 29)"
+        />
+      </svg>
+      <div style={{ flex: 1, minWidth: 0 }}>
+        {ready ? (
+          <div className="h h-item">{rest.label === "REST" ? "Ready for next set" : "Time. Next one"}</div>
+        ) : (
+          <>
+            <div className="meta" style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{rest.label}</div>
+            <div className="time" role="timer" aria-label={`${left} seconds left`}>
+              {clock(left)}
+            </div>
+          </>
+        )}
       </div>
+      <span role="status" className="sr-only" style={{ position: "absolute", width: 1, height: 1, overflow: "hidden", clip: "rect(0 0 0 0)" }}>
+        {ready ? "Timer done" : ""}
+      </span>
+      <button onClick={onAdd} aria-label="Add 15 seconds">
+        +15s
+      </button>
+      <button onClick={onSkip}>{ready ? "OK" : "Skip"}</button>
     </div>
   );
 }

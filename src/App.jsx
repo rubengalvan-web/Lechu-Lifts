@@ -1,160 +1,175 @@
-import React, { useState, useEffect, useCallback } from "react";
-import { Check, Dumbbell, ChevronRight, RotateCcw, Loader2, ChevronDown, Plus, Trash2 } from "lucide-react";
-import {
-  PROGRAMS,
-  DEFAULT_PROGRAM_ID,
-  getProgram,
-  sessionsFor,
-  weekInfo,
-  startingWeight,
-  earnedMore,
-  nextDay,
-  COLORS,
-  exercisesFor,
-  titleSuffix,
-  restFor,
-  restLabel,
-  nextUp,
-} from "./data/program.js";
-import RestBar, { fmtClock } from "./components/RestBar.jsx";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { CalendarDays, BarChart3, Dumbbell } from "lucide-react";
+import { DEFAULT_PROGRAM_ID, PROGRAMS, getProgram, nextDay, sessionsFor, weekInfo } from "./data/program.js";
+import { variant } from "./data/exerciseInfo.js";
 import { storage } from "./lib/storage.js";
-import { listProfiles, saveProfiles, getCurrentProfileId, setCurrentProfileId, makeProfileId } from "./lib/profiles.js";
-import ProgramPicker from "./components/ProgramPicker.jsx";
-import { WeekBanner, WarmupList, ProgramNotes } from "./components/ProgramGuide.jsx";
+import { getCurrentProfileId, listProfiles, makeProfileId, saveProfiles, setCurrentProfileId } from "./lib/profiles.js";
+import { buildPayload, enqueue, flushQueue, getSheetsConfig, isConfigured } from "./lib/sheets.js";
+import * as S from "./lib/session.js";
+import { doneThisWeek } from "./lib/stats.js";
+import { useKeyboardHeight } from "./lib/device.js";
+import { dayName } from "./lib/format.js";
+import Today from "./components/Today.jsx";
+import ActiveWorkout from "./components/ActiveWorkout.jsx";
+import Summary from "./components/Summary.jsx";
 import ProgressView from "./components/ProgressView.jsx";
-import { getSheetsConfig, isConfigured, buildPayload, enqueue, flushQueue } from "./lib/sheets.js";
+import Settings from "./components/Settings.jsx";
+import ProgramGuide from "./components/ProgramGuide.jsx";
+import { ExerciseSheet, HistorySheet, OverviewSheet, SwapSheet } from "./components/Panels.jsx";
+import { Confirm } from "./components/ui.jsx";
 
-// All per-profile data (active sessions, history) lives under a key scoped
-// to that profile's id, so switching profiles switches which slice of
-// localStorage the app reads/writes without touching anyone else's data.
-function scopedKey(profileId, key) {
-  return `p:${profileId}:${key}`;
+// Everything saved per person lives under "p:<profile id>:<key>".
+//   history, program, plan-mode    same keys and format as before 2.0
+//   active                         the one open workout (see lib/session.js)
+//   prefs, run-start               settings; when each program was last restarted
+//   active-session:*, session-start:*   pre-2.0 leftovers, read once, never changed
+const KEYS = { history: "history", programId: "program", mode: "plan-mode", active: "active", prefs: "prefs", runStart: "run-start" };
+const PLAIN = new Set(["programId", "mode"]); // stored as bare strings
+const PREFS = { units: "lb", autoRest: true, sound: true, haptics: true, awake: true, images: true };
+const scoped = (id, key) => `p:${id}:${key}`;
+const oldKey = (kind, programId, dayId) => (programId === DEFAULT_PROGRAM_ID ? `${kind}:${dayId}` : `${kind}:${programId}:${dayId}`);
+
+async function read(id, key, fallback) {
+  try {
+    const res = await storage.get(scoped(id, key));
+    return res ? JSON.parse(res.value) : fallback;
+  } catch {
+    return fallback;
+  }
 }
 
-// The original program keeps its pre-programs keys ("active-session:day1"), so
-// weights saved before programs existed are still there. Others add their id.
-function dayKey(kind, programId, dayId) {
-  return programId === DEFAULT_PROGRAM_ID ? `${kind}:${dayId}` : `${kind}:${programId}:${dayId}`;
-}
+const runOf = (d, program) => {
+  const start = d.runStart[program.id];
+  return sessionsFor(d.history, program.id).filter((h) => !start || h.date >= start);
+};
 
-// Which day tab to open on.
-function openingDay(program, history) {
-  return program.coach ? nextDay(program, history) : "day1";
-}
+async function loadProfile(id) {
+  const history = await read(id, "history", []);
+  const chosen = await storage.get(scoped(id, "program"));
+  const mode = await storage.get(scoped(id, "plan-mode"));
+  const d = {
+    id,
+    history,
+    programId: getProgram(chosen ? chosen.value : DEFAULT_PROGRAM_ID).id,
+    mode: mode && mode.value === "short" ? "short" : "full",
+    active: await read(id, "active", null),
+    prefs: { ...PREFS, ...(await read(id, "prefs", {})) },
+    runStart: await read(id, "run-start", {}),
+    legacy: {},
+  };
 
-function emptySets(count) {
-  return Array.from({ length: count }, () => ({ weight: "", reps: "", done: false }));
-}
-
-function emptyExercises(program, dayId) {
-  const out = {};
-  program.days[dayId].exercises.forEach((ex) => {
-    out[ex.id] = emptySets(ex.sets);
-  });
-  return out;
-}
-
-// Keeps whatever weight/reps were last typed in, just unchecks the "done"
-// boxes — so next time this day comes up, last session's numbers are still
-// sitting there as a reminder instead of blank fields.
-function carryOverValues(exercisesObj, program, dayId) {
-  const base = emptyExercises(program, dayId);
-  const out = {};
-  Object.keys(base).forEach((exId) => {
-    const savedSets = exercisesObj[exId];
-    out[exId] = savedSets ? savedSets.map((s) => ({ ...s, done: false })) : base[exId];
-  });
-  return out;
-}
-
-// Defensive merge for exercises the program picked up after a session was
-// already saved (e.g. a new exercise added to program.js) — fills in empty
-// defaults for anything missing from the stored session.
-function mergeWithDefaults(stored, program, dayId) {
-  const base = emptyExercises(program, dayId);
-  if (!stored) return base;
-  return { ...base, ...stored };
-}
-
-function todayLabel() {
-  const d = new Date();
-  return d
-    .toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", year: "numeric" })
-    .toUpperCase();
+  // Weights typed into the old version, for lifts with no set history yet, and
+  // a workout that was still running when the app updated.
+  let running = null;
+  for (const p of PROGRAMS) {
+    for (const dayId of Object.keys(p.days)) {
+      const stored = await read(id, oldKey("active-session", p.id, dayId), null);
+      if (!stored) continue;
+      Object.assign(d.legacy, stored);
+      const started = Number((await storage.get(scoped(id, oldKey("session-start", p.id, dayId))))?.value);
+      const recent = started && Date.now() - started < 12 * 3600000;
+      if (recent && Object.values(stored).some((sets) => sets.some((s) => s.done)) && (!running || started > running.startedAt)) {
+        running = { program: p, dayId, stored, startedAt: started };
+      }
+    }
+  }
+  if (d.active) d.active = S.normalize(d.active);
+  else if (running && !history.some((h) => new Date(h.date).getTime() >= running.startedAt)) {
+    d.active = S.fromLegacy({ ...running, mode: d.mode, week: weekInfo(running.program, runOf(d, running.program).length) });
+  }
+  return d;
 }
 
 export default function App() {
-  // --- Profiles ---
-  const [profiles, setProfiles] = useState([]);
-  const [currentProfileId, setCurrentProfileIdState] = useState(null);
-  const [profilesLoading, setProfilesLoading] = useState(true);
-  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
-  const [newProfileName, setNewProfileName] = useState("");
+  const [profiles, setProfiles] = useState(null);
+  const [data, setData] = useState(null); // the current person's data, all at once
+  const [tab, setTab] = useState("today");
+  const [open, setOpen] = useState(false); // is the workout screen showing?
+  const [day, setDay] = useState(null); // day picked by hand; null = the suggested one
+  const [viewing, setViewing] = useState(null); // { id, fresh } summary on screen
+  const [sheet, setSheet] = useState(null);
+  const [name, setName] = useState("");
+  const [saveFailed, setSaveFailed] = useState(false);
+  const [notice, setNotice] = useState("");
 
-  // --- View / logging state ---
-  const [view, setView] = useState("log"); // "log" | "progress"
-  const [programId, setProgramId] = useState(null); // null until the profile's choice is loaded
-  const program = getProgram(programId);
-  const [selectedDay, setSelectedDay] = useState("day1");
-  const [exercises, setExercises] = useState(() => emptyExercises(program, "day1"));
-  const [warmupDone, setWarmupDone] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
-  const [history, setHistory] = useState([]);
-  const [stampVisible, setStampVisible] = useState(false);
-  const [error, setError] = useState(null);
-  const [syncNote, setSyncNote] = useState("");
-  const [mode, setMode] = useState("full"); // "full" | "short"
+  // The ref is the truth; state only repaints. It lets two quick taps see each
+  // other, and keeps every save complete.
+  const ref = useRef(null);
+  const unsaved = useRef(new Set());
+  useKeyboardHeight();
 
-  // --- Timers ---
-  const [sessionStart, setSessionStart] = useState(null); // ms timestamp of first checked set
-  const [rest, setRest] = useState(null); // { endsAt, next, buzzed }
-  const [now, setNow] = useState(() => Date.now());
-
-  useEffect(() => {
-    if (!sessionStart && !rest) return undefined;
-    setNow(Date.now());
-    const t = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(t);
-  }, [sessionStart, rest]);
-
-  // Buzz once when rest is up (Android; iPhones ignore vibrate), then clear
-  // the GO bar a few seconds later.
-  useEffect(() => {
-    if (!rest) return;
-    if (!rest.buzzed && now >= rest.endsAt) {
-      if (navigator.vibrate) navigator.vibrate(300);
-      setRest((r) => (r ? { ...r, buzzed: true } : r));
+  const flush = useCallback(async () => {
+    const d = ref.current;
+    if (!d) return true;
+    let ok = true;
+    for (const k of [...unsaved.current]) {
+      const v = d[k];
+      const key = scoped(d.id, KEYS[k]);
+      try {
+        if (v === null) await storage.delete(key);
+        else await storage.set(key, PLAIN.has(k) ? v : JSON.stringify(v));
+        unsaved.current.delete(k);
+      } catch {
+        ok = false;
+      }
     }
-    if (now - rest.endsAt > 6000) setRest(null);
-  }, [now, rest]);
+    setSaveFailed(!ok);
+    return ok;
+  }, []);
 
-  const currentProfile = profiles.find((p) => p.id === currentProfileId) || null;
+  const commit = useCallback(
+    (patch) => {
+      ref.current = { ...ref.current, ...patch };
+      Object.keys(patch).forEach((k) => unsaved.current.add(k));
+      setData(ref.current);
+      return flush();
+    },
+    [flush]
+  );
 
-  // Load profile list + whichever profile was last active, once on mount.
+  const update = useCallback(
+    (fn) => {
+      const now = ref.current.active;
+      if (!now) return;
+      const next = fn(now);
+      if (next !== now) commit({ active: next });
+    },
+    [commit]
+  );
+
+  const show = useCallback(async (id) => {
+    const d = await loadProfile(id);
+    ref.current = d;
+    unsaved.current.clear();
+    setData(d);
+    setDay(null);
+  }, []);
+
   useEffect(() => {
     (async () => {
       const list = await listProfiles();
-      const curId = await getCurrentProfileId();
+      const cur = await getCurrentProfileId();
       setProfiles(list);
-      if (list.length > 0) {
-        const stillExists = list.some((p) => p.id === curId);
-        const resolved = stillExists ? curId : list[0].id;
-        setCurrentProfileIdState(resolved);
-        if (!stillExists) await setCurrentProfileId(resolved);
-      }
-      setProfilesLoading(false);
+      if (list.length) await show(list.some((p) => p.id === cur) ? cur : list[0].id);
     })();
-  }, []);
+  }, [show]);
 
-  // Retry any queued Google Sheets rows on open and whenever we come back online.
+  // Another tab changed something: take its version instead of overwriting it.
+  useEffect(() => {
+    const run = (e) => {
+      if (ref.current && e.key && e.key.startsWith(`maceta:p:${ref.current.id}:`)) show(ref.current.id);
+    };
+    window.addEventListener("storage", run);
+    return () => window.removeEventListener("storage", run);
+  }, [show]);
+
+  // Send anything still waiting for Google Sheets on open and when back online.
   useEffect(() => {
     const run = async () => {
       try {
-        const cfg = await getSheetsConfig();
-        if (isConfigured(cfg)) await flushQueue();
+        if (isConfigured(await getSheetsConfig())) await flushQueue();
       } catch {
-        /* sync is best-effort */
+        /* stays queued */
       }
     };
     run();
@@ -162,802 +177,319 @@ export default function App() {
     return () => window.removeEventListener("online", run);
   }, []);
 
-  async function createProfile(name) {
-    const trimmed = name.trim();
-    if (!trimmed) return;
-    const id = makeProfileId();
-    const next = [...profiles, { id, name: trimmed }];
-    setProfiles(next);
-    await saveProfiles(next);
-    await setCurrentProfileId(id);
-    setProgramId(null);
-    setCurrentProfileIdState(id);
-    setNewProfileName("");
-    setProfileMenuOpen(false);
-    setSelectedDay("day1");
-    setView("log");
+  useEffect(() => {
+    if (!notice) return undefined;
+    const t = setTimeout(() => setNotice(""), 5000);
+    return () => clearTimeout(t);
+  }, [notice]);
+
+  async function addProfile(raw) {
+    const n = raw.trim();
+    if (!n) return;
+    const p = { id: makeProfileId(), name: n };
+    const list = [...(profiles || []), p];
+    setProfiles(list);
+    await saveProfiles(list);
+    setName("");
+    await switchProfile(p.id);
   }
 
   async function switchProfile(id) {
-    if (id === currentProfileId) {
-      setProfileMenuOpen(false);
-      return;
-    }
-    setProgramId(null);
-    setCurrentProfileIdState(id);
+    setSheet(null);
+    setOpen(false);
+    setViewing(null);
+    setTab("today");
     await setCurrentProfileId(id);
-    setProfileMenuOpen(false);
-    setSelectedDay("day1");
-    setView("log");
+    await show(id);
   }
 
   async function deleteProfile(id) {
-    if (profiles.length <= 1) return; // always keep at least one profile
-    const next = profiles.filter((p) => p.id !== id);
-    setProfiles(next);
-    await saveProfiles(next);
-    await storage.delete(scopedKey(id, "history"));
+    if (profiles.length <= 1) return;
+    const list = profiles.filter((p) => p.id !== id);
+    if (id === data.id) await switchProfile(list[0].id);
+    setProfiles(list);
+    await saveProfiles(list);
+    for (const k of Object.values(KEYS)) await storage.delete(scoped(id, k));
     for (const p of PROGRAMS) {
-      for (const dayId of Object.keys(p.days)) {
-        for (const kind of ["active-session", "session-start", "warmup"]) {
-          await storage.delete(scopedKey(id, dayKey(kind, p.id, dayId)));
-        }
+      for (const d of Object.keys(p.days)) {
+        for (const kind of ["active-session", "session-start", "warmup"]) await storage.delete(scoped(id, oldKey(kind, p.id, d)));
       }
     }
-    await storage.delete(scopedKey(id, "plan-mode"));
-    await storage.delete(scopedKey(id, "program"));
-    if (currentProfileId === id) {
-      const fallback = next[0].id;
-      setProgramId(null);
-      setCurrentProfileIdState(fallback);
-      await setCurrentProfileId(fallback);
-    }
   }
 
-  // Load this profile's history, program and Full/Short preference once we know who's active.
-  useEffect(() => {
-    if (!currentProfileId) return;
-    (async () => {
-      let loaded = [];
-      try {
-        const res = await storage.get(scopedKey(currentProfileId, "history"));
-        loaded = res ? JSON.parse(res.value) : [];
-      } catch {
-        loaded = [];
-      }
-      setHistory(loaded);
-      try {
-        const m = await storage.get(scopedKey(currentProfileId, "plan-mode"));
-        setMode(m && m.value === "short" ? "short" : "full");
-      } catch {
-        setMode("full");
-      }
-      let chosen = null;
-      try {
-        chosen = await storage.get(scopedKey(currentProfileId, "program"));
-      } catch {
-        /* fall back to the original program */
-      }
-      const p = getProgram(chosen ? chosen.value : DEFAULT_PROGRAM_ID);
-      setSelectedDay(openingDay(p, loaded));
-      setProgramId(p.id);
-    })();
-  }, [currentProfileId]);
+  if (!profiles || (profiles.length && !data)) return <div className="app" aria-busy="true" />;
 
-  // Switching never touches saved data: each program has its own weights,
-  // in-progress sessions and history, waiting when you come back.
-  async function changeProgram(id) {
-    if (id === programId) return;
-    setLoading(true);
-    setSelectedDay(openingDay(getProgram(id), history));
-    setProgramId(id);
-    if (currentProfileId) await storage.set(scopedKey(currentProfileId, "program"), id);
-  }
-
-  async function changeMode(next) {
-    setMode(next);
-    if (currentProfileId) await storage.set(scopedKey(currentProfileId, "plan-mode"), next);
-  }
-
-  // Load active session whenever day, program or profile changes.
-  useEffect(() => {
-    if (!currentProfileId || !programId) return;
-    let cancelled = false;
-    setLoading(true);
-    setRest(null);
-    (async () => {
-      try {
-        const res = await storage.get(scopedKey(currentProfileId, dayKey("active-session", programId, selectedDay)));
-        const started = await storage.get(scopedKey(currentProfileId, dayKey("session-start", programId, selectedDay)));
-        const warm = await storage.get(scopedKey(currentProfileId, dayKey("warmup", programId, selectedDay)));
-        if (!cancelled) {
-          setExercises(mergeWithDefaults(res ? JSON.parse(res.value) : null, program, selectedDay));
-          setWarmupDone(warm ? JSON.parse(warm.value) : []);
-          setSessionStart(started ? Number(started.value) : null);
-        }
-      } catch {
-        if (!cancelled) setExercises(emptyExercises(program, selectedDay));
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [selectedDay, currentProfileId, programId]);
-
-  const persist = useCallback(
-    async (dayId, data) => {
-      if (!currentProfileId) return;
-      setSaving(true);
-      try {
-        await storage.set(scopedKey(currentProfileId, dayKey("active-session", programId, dayId)), JSON.stringify(data));
-      } catch {
-        setError("Couldn't save — check your browser storage.");
-      } finally {
-        setSaving(false);
-      }
-    },
-    [currentProfileId, programId]
-  );
-
-  function updateSet(exId, idx, field, value) {
-    setExercises((prev) => {
-      const next = { ...prev, [exId]: prev[exId].map((s, i) => (i === idx ? { ...s, [field]: value } : s)) };
-      persist(selectedDay, next);
-      return next;
-    });
-  }
-
-  function startClock() {
-    if (sessionStart) return;
-    const t = Date.now();
-    setSessionStart(t);
-    storage.set(scopedKey(currentProfileId, dayKey("session-start", programId, selectedDay)), String(t));
-  }
-
-  function toggleWarmup(i) {
-    startClock();
-    const next = warmup.map((_, k) => (k === i ? !warmupDone[k] : Boolean(warmupDone[k])));
-    setWarmupDone(next);
-    storage.set(scopedKey(currentProfileId, dayKey("warmup", programId, selectedDay)), JSON.stringify(next));
-  }
-
-  // Starts the session clock on the first checked set (if the warm-up didn't
-  // already), and the rest countdown for the exercise that was just finished.
-  function onSetDone(exId, idx) {
-    startClock();
-    const ex = visible.find((e) => e.id === exId);
-    if (!ex) return;
-    const seconds = restFor(ex, visible);
-    if (seconds === null) return; // fillers happen during other rests
-    const nx = nextUp(ex, idx, visible);
-    setNow(Date.now());
-    setRest({ endsAt: Date.now() + seconds * 1000, next: nx ? nx.name : "Log workout", buzzed: false });
-  }
-
-  async function clearSessionClock() {
-    setSessionStart(null);
-    setRest(null);
-    setWarmupDone([]);
-    await storage.delete(scopedKey(currentProfileId, dayKey("session-start", programId, selectedDay)));
-    await storage.delete(scopedKey(currentProfileId, dayKey("warmup", programId, selectedDay)));
-  }
-
-  function toggleDone(exId, idx) {
-    const wasDone = Boolean((exercises[exId] || [])[idx]?.done);
-    if (!wasDone) onSetDone(exId, idx);
-    setExercises((prev) => {
-      const next = {
-        ...prev,
-        [exId]: prev[exId].map((s, i) => (i === idx ? { ...s, done: !s.done } : s)),
-      };
-      persist(selectedDay, next);
-      return next;
-    });
-  }
-
-  // Only the exercises (and set counts) for the current Full/Short mode count.
-  const programHistory = sessionsFor(history, program.id);
-  const week = weekInfo(program, programHistory.length);
-  const warmup = program.warmup ? [...program.warmup, ...(program.days[selectedDay].warmup || [])] : [];
-  const visible = exercisesFor(program, selectedDay, mode, week && week.maxSets);
-  const setsFor = (ex) => (exercises[ex.id] || emptySets(ex.sets)).slice(0, ex.sets);
-  const allSets = visible.flatMap(setsFor);
-  const doneCount = allSets.filter((s) => s.done).length;
-  const totalCount = allSets.length;
-  const pct = totalCount ? Math.round((doneCount / totalCount) * 100) : 0;
-
-  async function completeWorkout() {
-    const day = program.days[selectedDay];
-
-    // Per-exercise breakdown so the Progress view can chart trends per lift,
-    // not just a single total-volume number for the whole session.
-    const exerciseBreakdown = visible.map((ex) => {
-      const sets = setsFor(ex);
-      const completed = sets.filter((s) => s.done);
-      const volume = ex.carry ? 0 : completed.reduce((sum, s) => {
-        const w = parseFloat(s.weight) || 0;
-        const r = parseFloat(s.reps) || 0;
-        return sum + w * r;
-      }, 0);
-      const topWeight = completed.reduce((max, s) => Math.max(max, parseFloat(s.weight) || 0), 0);
-      return {
-        id: ex.id,
-        name: ex.name,
-        setsCompleted: completed.length,
-        volume: Math.round(volume),
-        topWeight,
-      };
-    });
-
-    const volume = exerciseBreakdown.reduce((sum, e) => sum + e.volume, 0);
-
-    // Every completed set, kept in history so it can be sent to Google Sheets
-    // (one row per set) and shown back later.
-    const loggedSets = [];
-    visible.forEach((ex) => {
-      setsFor(ex).forEach((s, i) => {
-        if (!s.done) return;
-        const w = ex.repsOnly || ex.timed ? NaN : parseFloat(s.weight);
-        const r = parseFloat(s.reps);
-        loggedSets.push({
-          exerciseId: ex.id,
-          exercise: ex.name,
-          setNumber: i + 1,
-          weight: Number.isFinite(w) ? w : "",
-          reps: ex.timed ? s.reps : Number.isFinite(r) ? r : "",
-          volume: ex.timed || ex.repsOnly || ex.carry ? 0 : Math.round((Number.isFinite(w) ? w : 0) * (Number.isFinite(r) ? r : 0)),
-        });
-      });
-    });
-
-    const summary = {
-      id: makeProfileId(),
-      date: new Date().toISOString(),
-      programId: program.id,
-      programName: program.name,
-      week: week ? week.number : null,
-      dayId: selectedDay,
-      dayLabel: day.label,
-      dayTitle: day.title,
-      setsCompleted: doneCount,
-      totalSets: totalCount,
-      volume: Math.round(volume),
-      exercises: exerciseBreakdown,
-      sets: loggedSets,
-      mode,
-      durationMin: sessionStart ? Math.round((Date.now() - sessionStart) / 60000) : null,
-    };
-    clearSessionClock();
-
-    const nextHistory = [summary, ...history].slice(0, 200);
-    setHistory(nextHistory);
-    setStampVisible(true);
-
-    // Carry weight/reps forward into the next session for this day (just
-    // clear the checkmarks) instead of wiping the fields blank, so the
-    // numbers from today are still there next time as a reminder.
-    const carried = carryOverValues(exercises, program, selectedDay);
-    setExercises(carried);
-
-    try {
-      await storage.set(scopedKey(currentProfileId, "history"), JSON.stringify(nextHistory));
-      await storage.set(scopedKey(currentProfileId, dayKey("active-session", programId, selectedDay)), JSON.stringify(carried));
-    } catch {
-      setError("Saved locally, but couldn't sync to storage.");
-    }
-
-    setTimeout(() => setStampVisible(false), 1600);
-
-    // Best-effort push to Google Sheets (queued + retried if offline).
-    try {
-      const cfg = await getSheetsConfig();
-      if (isConfigured(cfg)) {
-        await enqueue(buildPayload(currentProfile ? currentProfile.name : "Unknown", summary));
-        const r = await flushQueue();
-        setSyncNote(r.remaining === 0 ? "Synced to Google Sheets ✓" : "Saved — Sheets sync queued, will retry.");
-        setTimeout(() => setSyncNote(""), 4000);
-      }
-    } catch {
-      setSyncNote("Saved — Sheets sync queued, will retry.");
-    }
-  }
-
-  function resetDay() {
-    const fresh = emptyExercises(program, selectedDay);
-    setExercises(fresh);
-    persist(selectedDay, fresh);
-    clearSessionClock();
-  }
-
-  const elapsedSec = sessionStart ? (now - sessionStart) / 1000 : 0;
-  const overTarget = elapsedSec > program.targetMinutes * 60;
-
-  const day = program.days[selectedDay];
-
-  const sharedStyle = `
-    .stencil { font-family: 'Bebas Neue', 'IBM Plex Mono', sans-serif; letter-spacing: 0.04em; }
-    .ruled-row { border-bottom: 1px dashed ${COLORS.line}; }
-    .stamp-enter { animation: stampSlam 0.45s cubic-bezier(.2,1.4,.4,1) forwards; }
-    @keyframes stampSlam {
-      0% { transform: scale(2.4) rotate(-18deg); opacity: 0; }
-      60% { transform: scale(0.92) rotate(-8deg); opacity: 1; }
-      100% { transform: scale(1) rotate(-8deg); opacity: 1; }
-    }
-    input[type=text]:focus, input[type=number]:focus { outline: 2px solid ${COLORS.olive}; outline-offset: 1px; }
-    .checkbox-btn:focus-visible { outline: 2px solid ${COLORS.olive}; outline-offset: 2px; }
-  `;
-
-  // --- Onboarding: no profiles yet, ask who's logging ---
-  if (!profilesLoading && profiles.length === 0) {
+  if (!profiles.length) {
     return (
-      <div
-        className="min-h-screen w-full flex justify-center items-center px-3 py-6 safe-top"
-        style={{ background: COLORS.paperDark, fontFamily: "'IBM Plex Mono', monospace", color: COLORS.ink }}
-      >
-        <style>{sharedStyle}</style>
-        <div className="w-full max-w-md p-6" style={{ background: COLORS.paper, border: `1px solid ${COLORS.line}` }}>
-          <h1 className="stencil text-5xl mb-1">MACETA</h1>
-          <p className="text-sm mb-4" style={{ color: COLORS.inkFaint }}>
-            Who's logging?
-          </p>
-          <input
-            type="text"
-            placeholder="Your name"
-            value={newProfileName}
-            onChange={(e) => setNewProfileName(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && createProfile(newProfileName)}
-            className="w-full text-base px-3 py-2 mb-3 bg-transparent"
-            style={{ border: `1px solid ${COLORS.line}`, color: COLORS.ink }}
-            autoFocus
-          />
-          <button
-            onClick={() => createProfile(newProfileName)}
-            className="w-full stencil text-xl py-2.5"
-            style={{ background: COLORS.olive, color: COLORS.paper }}
-          >
-            START LOGGING
+      <div className="app">
+        <form
+          className="scroll"
+          style={{ display: "flex", flexDirection: "column", justifyContent: "center", gap: 14 }}
+          onSubmit={(e) => {
+            e.preventDefault();
+            addProfile(name);
+          }}
+        >
+          <div className="row" style={{ gap: 10 }}>
+            <span className="h h-word">Maceta</span>
+            <Dumbbell size={30} strokeWidth={2.5} aria-hidden="true" />
+          </div>
+          <h1 className="h h-page">Who’s training?</h1>
+          <input className="field text" aria-label="Your name" placeholder="Your name" value={name} onChange={(e) => setName(e.target.value)} />
+          <button className="btn" disabled={!name.trim()} style={{ opacity: name.trim() ? 1 : 0.5 }}>
+            Continue
           </button>
-        </div>
+        </form>
       </div>
     );
   }
 
-  return (
-    <div
-      className="min-h-screen w-full flex justify-center px-3 py-6 safe-top"
-      style={{
-        background: COLORS.paperDark,
-        fontFamily: "'IBM Plex Mono', monospace",
-        color: COLORS.ink,
-      }}
-    >
-      <style>{sharedStyle}</style>
+  const { history, active, prefs, mode } = data;
+  const profile = profiles.find((p) => p.id === data.id) || profiles[0];
+  const program = getProgram(data.programId);
+  const run = runOf(data, program);
+  const week = weekInfo(program, run.length);
+  const suggested = active && active.programId === program.id ? active.dayId : nextDay(program, run);
+  const shownDay = day && program.days[day] ? day : suggested;
+  const viewed = viewing && history.find((h) => (h.id || h.date) === viewing.id);
+  const close = () => setSheet(null);
 
-      <div className="w-full max-w-md" style={{ background: COLORS.paper, border: `1px solid ${COLORS.line}` }}>
-        {/* Header / cover */}
-        <div className="px-5 pt-5 pb-4" style={{ borderBottom: `2px solid ${COLORS.ink}` }}>
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <Dumbbell size={18} color={COLORS.olive} />
-              <span className="text-sm tracking-widest" style={{ color: COLORS.inkFaint }}>
-                {todayLabel()}
-              </span>
-            </div>
-            <div className="flex items-center gap-2">
-              {saving && <Loader2 size={14} className="animate-spin" color={COLORS.inkFaint} />}
-              <div className="relative">
-                <button
-                  onClick={() => setProfileMenuOpen((v) => !v)}
-                  className="flex items-center gap-1 text-sm px-2 py-1"
-                  style={{ border: `1px solid ${COLORS.line}`, color: COLORS.ink }}
-                >
-                  {currentProfile?.name || "…"} <ChevronDown size={12} />
-                </button>
-                {profileMenuOpen && (
-                  <div
-                    className="absolute right-0 mt-1 w-52 z-10"
-                    style={{ background: COLORS.paper, border: `1px solid ${COLORS.line}` }}
-                  >
-                    {profiles.map((p) => (
-                      <div
-                        key={p.id}
-                        className="flex items-center justify-between text-sm"
-                        style={{
-                          background: p.id === currentProfileId ? COLORS.paperDark : "transparent",
-                          borderBottom: `1px dashed ${COLORS.line}`,
-                        }}
-                      >
-                        <button
-                          onClick={() => switchProfile(p.id)}
-                          className="flex-1 text-left px-3 py-2 flex items-center gap-1.5"
-                          style={{ color: COLORS.ink }}
-                        >
-                          {p.id === currentProfileId && <Check size={11} color={COLORS.olive} />}
-                          {p.name}
-                        </button>
-                        {profiles.length > 1 && (
-                          <button
-                            onClick={() => deleteProfile(p.id)}
-                            className="px-2 py-2"
-                            aria-label={`Delete profile ${p.name}`}
-                            style={{ color: COLORS.rust }}
-                          >
-                            <Trash2 size={11} />
-                          </button>
-                        )}
-                      </div>
-                    ))}
-                    <div className="px-2 py-2 flex gap-1">
-                      <input
-                        type="text"
-                        placeholder="New profile"
-                        value={newProfileName}
-                        onChange={(e) => setNewProfileName(e.target.value)}
-                        onKeyDown={(e) => e.key === "Enter" && createProfile(newProfileName)}
-                        className="flex-1 text-sm px-2 py-1 bg-transparent min-w-0"
-                        style={{ border: `1px solid ${COLORS.line}`, color: COLORS.ink }}
-                      />
-                      <button
-                        onClick={() => createProfile(newProfileName)}
-                        className="text-sm px-2 shrink-0"
-                        aria-label="Add profile"
-                        style={{ border: `1px solid ${COLORS.line}`, color: COLORS.olive }}
-                      >
-                        <Plus size={12} />
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>
-          <h1 className="stencil text-5xl leading-none mt-2" style={{ color: COLORS.ink }}>
-            MACETA
-          </h1>
-          <p className="text-sm mt-1" style={{ color: COLORS.inkFaint }}>
-            {program.tagline}
-          </p>
-          <ProgramPicker
-            programs={PROGRAMS}
-            current={program}
-            history={history}
-            colors={COLORS}
-            onSelect={changeProgram}
+  function start(dayId) {
+    // One open workout at a time, however many times this is tapped.
+    if (!ref.current.active) {
+      commit({ active: S.createSession({ program, dayId, mode: program.singleMode ? "full" : mode, week }) });
+    }
+    setViewing(null);
+    setOpen(true);
+  }
+
+  function resume() {
+    if (!ref.current.active) return;
+    if (active.programId !== program.id) commit({ programId: active.programId });
+    setDay(null);
+    setOpen(true);
+  }
+
+  async function finish() {
+    const s = ref.current.active;
+    if (!s) return;
+    setSheet(null);
+    const entry = S.toEntry(s);
+    const already = ref.current.history.some((h) => h.id === entry.id);
+    const saved = already || (await commit({ history: [entry, ...ref.current.history].slice(0, 500) }));
+    if (!saved) return; // the open workout stays until history is safely stored
+    commit({ active: null });
+    setOpen(false);
+    setDay(null);
+    setViewing({ id: entry.id, fresh: true });
+    try {
+      if (!already && isConfigured(await getSheetsConfig())) {
+        await enqueue(buildPayload(profile.name, entry));
+        const r = await flushQueue();
+        setNotice(r.remaining ? "Saved. Google Sheets will catch up when you're online." : "Saved and synced to Google Sheets.");
+      }
+    } catch {
+      setNotice("Saved. Google Sheets will catch up later.");
+    }
+  }
+
+  const askFinish = () => (S.firstOpen(ref.current.active) || S.counts(ref.current.active).skipped ? setSheet({ kind: "finish" }) : finish());
+
+  const next = nextDay(program, run);
+  let body;
+  if (viewed) {
+    const p = getProgram(viewed.programId);
+    body = (
+      <Summary
+        entry={viewed}
+        history={history}
+        unit={prefs.units}
+        fresh={viewing.fresh}
+        nextUp={viewing.fresh ? `${dayName(next)}, ${program.days[next].title}` : null}
+        onNotes={(notes) => commit({ history: ref.current.history.map((h) => (h === viewed || (h.id && h.id === viewed.id) ? { ...h, notes } : h)) })}
+        onDone={() => {
+          if (viewing.fresh) setTab("today");
+          setViewing(null);
+        }}
+        onAgain={!viewing.fresh && !active && p.id === program.id ? () => start(viewed.dayId) : null}
+      />
+    );
+  } else if (open && active) {
+    body = (
+      <ActiveWorkout
+        session={active}
+        update={update}
+        history={history}
+        legacy={data.legacy}
+        prefs={prefs}
+        onDismiss={() => setOpen(false)}
+        onOverview={() => setSheet({ kind: "overview" })}
+        onDetails={(ex) => setSheet({ kind: "exercise", ex })}
+        onSwap={(ex) => setSheet({ kind: "swap", slot: ex.slot })}
+        onHistory={(ex) => setSheet({ kind: "history", ex })}
+        onFinish={askFinish}
+      />
+    );
+  } else {
+    body = (
+      <>
+        {tab === "today" ? (
+          <Today
+            program={program}
+            week={week}
+            day={shownDay}
+            onDay={setDay}
+            mode={mode}
+            onMode={(m) => commit({ mode: m })}
+            active={active}
+            doneDays={doneThisWeek(program, run, week && week.done)}
+            profile={profile}
+            images={prefs.images}
+            onAvatar={() => setSheet({ kind: "settings" })}
+            onExercise={(ex) => setSheet({ kind: "exercise", ex })}
+            onTips={() => setSheet({ kind: "tips" })}
+            onStart={start}
+            onResume={resume}
+            onSummary={(h) => setViewing({ id: h.id || h.date })}
           />
-        </div>
-
-        {/* Log / Progress toggle */}
-        <div className="flex" style={{ borderBottom: `1px solid ${COLORS.line}` }}>
-          <button
-            onClick={() => setView("log")}
-            className="flex-1 py-2 stencil text-lg tracking-wide"
-            style={{
-              background: view === "log" ? COLORS.ink : "transparent",
-              color: view === "log" ? COLORS.paper : COLORS.inkFaint,
-              borderRight: `1px solid ${COLORS.line}`,
-            }}
-          >
-            LOG
-          </button>
-          <button
-            onClick={() => setView("progress")}
-            className="flex-1 py-2 stencil text-lg tracking-wide"
-            style={{
-              background: view === "progress" ? COLORS.ink : "transparent",
-              color: view === "progress" ? COLORS.paper : COLORS.inkFaint,
-            }}
-          >
-            PROGRESS
-          </button>
-        </div>
-
-        {view === "progress" ? (
-          <ProgressView history={history} program={program} colors={COLORS} profile={currentProfile} />
         ) : (
-          <>
-            {/* Day tabs */}
-            <div className="flex" style={{ borderBottom: `1px solid ${COLORS.line}` }}>
-              {Object.entries(program.days).map(([id, d], i, arr) => {
-                const active = id === selectedDay;
-                return (
-                  <button
-                    key={id}
-                    onClick={() => setSelectedDay(id)}
-                    className="flex-1 py-3 text-center"
-                    style={{
-                      background: active ? COLORS.ink : "transparent",
-                      color: active ? COLORS.paper : COLORS.inkFaint,
-                      borderRight: i !== arr.length - 1 ? `1px solid ${COLORS.line}` : "none",
-                    }}
-                  >
-                    <div className="stencil text-xl leading-none">
-                      {d.label}
-                      {program.coach && id === nextDay(program, history) && " · NEXT"}
-                    </div>
-                    <div className="text-[11px] mt-0.5 tracking-wide">{d.title.toUpperCase()}</div>
-                  </button>
-                );
-              })}
-            </div>
-
-            <WeekBanner week={week} colors={COLORS} />
-
-            {/* Progress bar */}
-            <div className="px-5 py-3 flex items-center gap-3" style={{ borderBottom: `1px solid ${COLORS.line}` }}>
-              <div className="flex-1 h-2" style={{ background: COLORS.paperDark }}>
-                <div
-                  className="h-full transition-all duration-300"
-                  style={{ width: `${pct}%`, background: COLORS.olive }}
-                />
-              </div>
-              <span className="text-sm tabular-nums" style={{ color: COLORS.inkFaint }}>
-                {doneCount}/{totalCount} SETS
-              </span>
-              <div className="flex shrink-0" style={{ border: `1px solid ${COLORS.line}` }}>
-                {["full", "short"].map((m) => (
-                  <button
-                    key={m}
-                    onClick={() => changeMode(m)}
-                    className="text-[11px] px-2 py-1 tracking-wider"
-                    aria-pressed={mode === m}
-                    style={{
-                      background: mode === m ? COLORS.ink : "transparent",
-                      color: mode === m ? COLORS.paper : COLORS.inkFaint,
-                    }}
-                  >
-                    {m.toUpperCase()}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Session clock */}
-            <div
-              className="px-5 py-2 flex items-center justify-between gap-3 text-xs tracking-wider"
-              style={{ borderBottom: `1px solid ${COLORS.line}`, color: COLORS.inkFaint }}
-            >
-              <span>SESSION</span>
-              {sessionStart ? (
-                <span className="tabular-nums" style={{ color: overTarget ? COLORS.rust : COLORS.ink }}>
-                  {fmtClock(elapsedSec)} / {program.targetMinutes}:00
-                </span>
-              ) : (
-                <span className="flex items-center gap-2">
-                  {warmup.length > 0 ? `target ${program.targetMinutes} min` : `starts at your first set · target ${program.targetMinutes} min`}
-                  {warmup.length > 0 && (
-                    <button
-                      onClick={startClock}
-                      className="px-2 py-1"
-                      style={{ border: `1px solid ${COLORS.olive}`, color: COLORS.olive }}
-                    >
-                      START
-                    </button>
-                  )}
-                </span>
-              )}
-            </div>
-
-            {/* What Full vs Short means for this day */}
-            <div
-              className="px-5 py-2 text-xs"
-              style={{ borderBottom: `1px solid ${COLORS.line}`, color: COLORS.inkFaint }}
-            >
-              {mode === "full" ? (
-                <>
-                  <span style={{ color: COLORS.ink }}>FULL plan</span> · {program.fullNote}
-                </>
-              ) : (
-                <>
-                  <span style={{ color: COLORS.ink }}>SHORT plan</span> · {program.shortTime}. Skips{" "}
-                  {day.exercises
-                    .filter((e) => e.short === false)
-                    .map((e) => e.name.split(" (")[0])
-                    .join(", ") || "nothing"}
-                  {day.exercises.some((e) => e.shortSets)
-                    ? `; fewer sets of ${day.exercises
-                        .filter((e) => e.shortSets)
-                        .map((e) => e.name.split(" (")[0])
-                        .join(", ")}`
-                    : ""}
-                  . {program.shortKeeps}
-                </>
-              )}
-            </div>
-
-            <ProgramNotes key={program.id} notes={program.notes} colors={COLORS} />
-            {!loading && <WarmupList items={warmup} done={warmupDone} onToggle={toggleWarmup} colors={COLORS} />}
-
-            {/* Exercises */}
-            <div className="px-5 py-2 relative">
-              {loading ? (
-                <div className="py-10 flex justify-center">
-                  <Loader2 className="animate-spin" size={20} color={COLORS.inkFaint} />
-                </div>
-              ) : (
-                visible.map((ex, exIdx) => {
-                  const sets = setsFor(ex);
-                  const exDone = sets.every((s) => s.done);
-                  const suffix = titleSuffix(ex, visible);
-                  const start = startingWeight(ex, history);
-                  const earned = program.coach && !(week && week.maxSets) ? earnedMore(ex, programHistory) : null;
-                  return (
-                    <div key={ex.id} className="py-3 ruled-row">
-                      <div className="flex items-start justify-between mb-2">
-                        <div>
-                          <div className="text-base font-semibold" style={{ color: COLORS.ink }}>
-                            {exIdx + 1}. {ex.name}
-                            {suffix && (
-                              <span className="font-normal text-sm" style={{ color: COLORS.olive }}>
-                                {" "}
-                                {suffix}
-                              </span>
-                            )}
-                            {ex.tags && ex.tags.includes("vmo") && (
-                              <span
-                                className="ml-2 align-middle text-[10px] px-1 py-0.5 tracking-wider"
-                                style={{ border: `1px solid ${COLORS.rust}`, color: COLORS.rust }}
-                              >
-                                VMO
-                              </span>
-                            )}
-                          </div>
-                          <div className="text-xs" style={{ color: COLORS.inkFaint }}>
-                            {ex.note} · target {ex.reps}
-                            {restLabel(ex, visible) && ` · ${restLabel(ex, visible)}`}
-                          </div>
-                          {start && (
-                            <div className="text-xs mt-0.5" style={{ color: COLORS.olive }}>
-                              Start around {start.start} lb · {start.name} best lately: {start.best} lb
-                            </div>
-                          )}
-                          {earned && (
-                            <div className="text-xs mt-0.5 font-semibold" style={{ color: COLORS.olive }}>
-                              ↑ All sets hit {earned.reps} at {earned.from} lb. Pain-free? Go up 5 lb.
-                            </div>
-                          )}
-                          {ex.swap && (
-                            <div className="text-xs mt-0.5" style={{ color: COLORS.steel }}>
-                              Swap · {ex.swap}
-                            </div>
-                          )}
-                        </div>
-                        {exDone && <Check size={16} color={COLORS.olive} />}
-                      </div>
-
-                      <div className="space-y-1.5">
-                        {sets.map((s, idx) => (
-                          <div key={idx} className="flex items-center gap-2">
-                            <button
-                              className="checkbox-btn shrink-0 flex items-center justify-center"
-                              aria-label={`Mark set ${idx + 1} of ${ex.name} done`}
-                              onClick={() => toggleDone(ex.id, idx)}
-                              style={{
-                                width: 22,
-                                height: 22,
-                                border: `1.5px solid ${s.done ? COLORS.olive : COLORS.line}`,
-                                background: s.done ? COLORS.olive : "transparent",
-                              }}
-                            >
-                              {s.done && <Check size={14} color={COLORS.paper} />}
-                            </button>
-                            <span className="text-xs w-10" style={{ color: COLORS.inkFaint }}>
-                              SET {idx + 1}
-                            </span>
-                            {ex.repsOnly ? (
-                              <input
-                                type="number"
-                                inputMode="numeric"
-                                placeholder={`${ex.reps} reps`}
-                                value={s.reps}
-                                onChange={(e) => updateSet(ex.id, idx, "reps", e.target.value)}
-                                className="w-40 text-base px-1.5 py-1 bg-transparent"
-                                style={{ border: `1px solid ${COLORS.line}`, color: COLORS.ink }}
-                              />
-                            ) : !ex.timed ? (
-                              <>
-                                <input
-                                  type="number"
-                                  inputMode="decimal"
-                                  placeholder="lb"
-                                  value={s.weight}
-                                  onChange={(e) => updateSet(ex.id, idx, "weight", e.target.value)}
-                                  className="w-16 text-base px-1.5 py-1 bg-transparent"
-                                  style={{ border: `1px solid ${COLORS.line}`, color: COLORS.ink }}
-                                />
-                                <input
-                                  type="number"
-                                  inputMode="numeric"
-                                  placeholder={ex.reps}
-                                  value={s.reps}
-                                  onChange={(e) => updateSet(ex.id, idx, "reps", e.target.value)}
-                                  className="w-32 text-base px-1.5 py-1 bg-transparent"
-                                  style={{ border: `1px solid ${COLORS.line}`, color: COLORS.ink }}
-                                />
-                              </>
-                            ) : (
-                              <input
-                                type="text"
-                                placeholder={ex.reps}
-                                value={s.reps}
-                                onChange={(e) => updateSet(ex.id, idx, "reps", e.target.value)}
-                                className="w-40 text-base px-1.5 py-1 bg-transparent"
-                                style={{ border: `1px solid ${COLORS.line}`, color: COLORS.ink }}
-                              />
-                            )}
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  );
-                })
-              )}
-
-              {!loading && day.cooldown && (
-                <div className="py-3 text-xs" style={{ color: COLORS.inkFaint }}>
-                  <span className="stencil text-base mr-2" style={{ color: COLORS.ink }}>
-                    COOL-DOWN
-                  </span>
-                  {day.cooldown}
-                </div>
-              )}
-
-              {stampVisible && (
-                <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-                  <div
-                    className="stamp-enter stencil px-6 py-2 text-4xl"
-                    style={{
-                      color: COLORS.rust,
-                      border: `4px double ${COLORS.rust}`,
-                      transform: "rotate(-8deg)",
-                      background: "rgba(237,232,220,0.9)",
-                    }}
-                  >
-                    COMPLETE
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {error && (
-              <div className="px-5 pb-2 text-xs" style={{ color: COLORS.rust }}>
-                {error}
-              </div>
-            )}
-            {syncNote && (
-              <div className="px-5 pb-2 text-xs" style={{ color: COLORS.olive }}>
-                {syncNote}
-              </div>
-            )}
-
-            {/* Actions */}
-            <div className="px-5 py-4 flex items-center gap-3" style={{ borderTop: `1px solid ${COLORS.line}` }}>
-              <button
-                onClick={resetDay}
-                className="flex items-center gap-1.5 text-sm px-3 py-2"
-                style={{ color: COLORS.inkFaint, border: `1px solid ${COLORS.line}` }}
-              >
-                <RotateCcw size={12} /> RESET
-              </button>
-              <button
-                onClick={completeWorkout}
-                disabled={doneCount === 0}
-                className="flex-1 stencil text-xl py-2.5 flex items-center justify-center gap-2"
-                style={{
-                  background: doneCount === 0 ? COLORS.line : COLORS.olive,
-                  color: COLORS.paper,
-                  opacity: doneCount === 0 ? 0.6 : 1,
-                }}
-              >
-                LOG WORKOUT <ChevronRight size={16} />
-              </button>
-            </div>
-            {rest && <div style={{ height: 104 }} aria-hidden="true" />}
-            <RestBar rest={rest} now={now} colors={COLORS} onSkip={() => setRest(null)} />
-          </>
+          <ProgressView history={history} program={program} week={week} run={run} unit={prefs.units} onOpen={(h) => setViewing({ id: h.id || h.date })} />
         )}
-      </div>
+        <nav className="nav" aria-label="Main">
+          <button aria-current={tab === "today" ? "page" : undefined} onClick={() => setTab("today")}>
+            <span>
+              <CalendarDays size={22} aria-hidden="true" /> Today
+            </span>
+          </button>
+          <button aria-current={tab === "progress" ? "page" : undefined} onClick={() => setTab("progress")}>
+            <span>
+              <BarChart3 size={22} aria-hidden="true" /> Progress
+            </span>
+          </button>
+        </nav>
+      </>
+    );
+  }
+
+  const inUse = (ex) => (active && open ? S.currentExercise(active, ex.id) : variant(ex));
+  const planNow = active && open ? S.planFor(active) : program.days[shownDay].exercises;
+
+  return (
+    <div className="app">
+      {saveFailed && (
+        <div className="banner" role="alert">
+          Not saved. This phone’s storage may be full.
+          <button onClick={flush}>Try again</button>
+        </div>
+      )}
+      {notice && (
+        <p className="small strong" role="status" style={{ flex: "none", padding: "8px var(--page)", background: "var(--accent-soft)" }}>
+          {notice}
+        </p>
+      )}
+      {body}
+
+      {sheet?.kind === "settings" && (
+        <Settings
+          profiles={profiles}
+          profile={profile}
+          program={program}
+          week={week}
+          history={history}
+          prefs={prefs}
+          mode={mode}
+          onPrefs={(p) => commit({ prefs: { ...ref.current.prefs, ...p } })}
+          onMode={(m) => commit({ mode: m })}
+          onProfile={(id) => (id === profile.id ? close() : switchProfile(id))}
+          onAddProfile={addProfile}
+          onDeleteProfile={deleteProfile}
+          onProgram={(id) => {
+            commit({ programId: id });
+            setDay(null);
+            close();
+          }}
+          onRestart={() => {
+            commit({ runStart: { ...ref.current.runStart, [program.id]: new Date().toISOString() } });
+            setDay(null);
+            close();
+          }}
+          onClose={close}
+        />
+      )}
+      {sheet?.kind === "tips" && <ProgramGuide program={program} onClose={close} />}
+      {sheet?.kind === "exercise" && (
+        <ExerciseSheet
+          planEx={sheet.ex}
+          ex={inUse(sheet.ex)}
+          plan={planNow}
+          history={history}
+          unit={prefs.units}
+          images={prefs.images}
+          onSwap={active && open ? () => setSheet({ kind: "swap", slot: sheet.ex.id }) : null}
+          onClose={close}
+        />
+      )}
+      {sheet?.kind === "history" && <HistorySheet ex={sheet.ex} history={history} unit={prefs.units} onClose={close} />}
+      {sheet?.kind === "swap" && active && (
+        <SwapSheet
+          planEx={S.planFor(active).find((e) => e.id === sheet.slot)}
+          current={active.slots[sheet.slot].variant}
+          history={history}
+          unit={prefs.units}
+          images={prefs.images}
+          onPick={(id) => {
+            update((s) => S.swapTo(s, sheet.slot, id));
+            close();
+          }}
+          onClose={close}
+        />
+      )}
+      {sheet?.kind === "overview" && active && (
+        <OverviewSheet
+          session={active}
+          onGo={(slot) => {
+            update((s) => S.goTo(s, slot));
+            close();
+          }}
+          onStep={(step) => {
+            update((s) => S.goToStep(s, step));
+            close();
+          }}
+          onSkip={(slot, skip) => update((s) => S.setSkipped(s, slot, skip))}
+          onExit={() => {
+            setOpen(false);
+            close();
+          }}
+          onFinish={askFinish}
+          onDiscard={() => setSheet({ kind: "discard" })}
+          onClose={close}
+        />
+      )}
+      {sheet?.kind === "finish" && active && (
+        <Confirm
+          title="Finish early?"
+          text={`${S.counts(active).done} of ${S.counts(active).planned} sets are done. The rest will show as not finished.`}
+          yes="Finish and save"
+          no="Keep training"
+          onYes={finish}
+          onNo={close}
+        />
+      )}
+      {sheet?.kind === "discard" && active && (
+        <Confirm
+          title="Discard workout?"
+          text={`${S.counts(active).done} logged ${S.counts(active).done === 1 ? "set" : "sets"} will be deleted. This can't be undone.`}
+          yes="Discard workout"
+          no="Keep it"
+          danger
+          onYes={() => {
+            commit({ active: null });
+            setOpen(false);
+            close();
+          }}
+          onNo={close}
+        />
+      )}
     </div>
   );
 }

@@ -10,7 +10,7 @@
  */
 
 // Change this to a long random string, and paste the same value into the
-// Maceta app (Progress tab > Google Sheets Sync).
+// Maceta app (tap your initial > Google Sheets sync).
 const TOKEN = "CHANGE-ME-to-a-long-random-string";
 
 const SESSION_COLS = [

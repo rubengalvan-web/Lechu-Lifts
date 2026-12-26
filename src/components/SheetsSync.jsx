@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { ChevronDown, ChevronRight } from "lucide-react";
+import { ChevronDown } from "lucide-react";
 import {
   getSheetsConfig,
   saveSheetsConfig,
@@ -10,11 +10,11 @@ import {
 
 const ERRORS = {
   "not-configured": "Add the web app URL and token first.",
-  network: "Couldn't reach Google — it will retry automatically later.",
+  network: "Couldn't reach Google. It will retry automatically later.",
   unauthorized: "The token doesn't match the one in your script.",
 };
 
-export default function SheetsSync({ history, profile, colors }) {
+export default function SheetsSync({ history, profile }) {
   const [open, setOpen] = useState(false);
   const [url, setUrl] = useState("");
   const [token, setToken] = useState("");
@@ -48,76 +48,43 @@ export default function SheetsSync({ history, profile, colors }) {
     setBusy(false);
   }
 
-  const field = {
-    border: `1px solid ${colors.line}`,
-    color: colors.ink,
-  };
-
   return (
-    <div className="pt-4 mt-4" style={{ borderTop: `2px solid ${colors.ink}` }}>
-      <button
-        onClick={() => setOpen((v) => !v)}
-        className="flex items-center gap-1 text-sm tracking-widest w-full text-left"
-        style={{ color: colors.inkFaint }}
-      >
-        {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-        GOOGLE SHEETS SYNC {queued > 0 && <span style={{ color: colors.rust }}>· {queued} QUEUED</span>}
+    <div style={{ marginTop: 8 }}>
+      <button className="line" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
+        <span>
+          Google Sheets sync
+          {queued > 0 && <span className="small bad" style={{ display: "block" }}>{queued} waiting to send</span>}
+        </span>
+        <ChevronDown size={20} aria-hidden="true" style={{ transform: open ? "rotate(180deg)" : "none" }} />
       </button>
 
       {open && (
-        <div className="mt-3 space-y-2">
-          <input
-            type="text"
-            placeholder="Web app URL (ends in /exec)"
-            value={url}
-            onChange={(e) => setUrl(e.target.value)}
-            className="w-full text-sm px-2 py-1.5 bg-transparent"
-            style={field}
-          />
-          <input
-            type="text"
-            placeholder="Token (same as in your script)"
-            value={token}
-            onChange={(e) => setToken(e.target.value)}
-            className="w-full text-sm px-2 py-1.5 bg-transparent"
-            style={field}
-          />
-          <div className="flex gap-2">
-            <button
-              onClick={save}
-              disabled={busy}
-              className="text-sm px-3 py-2"
-              style={{ border: `1px solid ${colors.line}`, color: colors.inkFaint }}
-            >
-              SAVE
-            </button>
-            <button
-              onClick={() => run(true)}
-              disabled={busy}
-              className="flex-1 stencil text-lg py-1.5"
-              style={{ background: colors.olive, color: colors.paper, opacity: busy ? 0.6 : 1 }}
-            >
-              {busy ? "SYNCING…" : "SYNC ALL HISTORY"}
-            </button>
-          </div>
+        <div style={{ display: "grid", gap: 8 }}>
+          <label>
+            <span className="small">Web app URL (ends in /exec)</span>
+            <input type="url" className="field text" value={url} onChange={(e) => setUrl(e.target.value)} />
+          </label>
+          <label>
+            <span className="small">Token (same as in your script)</span>
+            <input type="text" autoComplete="off" className="field text" value={token} onChange={(e) => setToken(e.target.value)} />
+          </label>
+          <button className="btn2 wide dark" onClick={() => run(true)} disabled={busy}>
+            {busy ? "Syncing" : "Sync all history"}
+          </button>
+          <button className="btn2 wide" onClick={save} disabled={busy}>
+            Save without syncing
+          </button>
           {queued > 0 && (
-            <button
-              onClick={() => run(false)}
-              disabled={busy}
-              className="text-xs underline"
-              style={{ color: colors.inkFaint }}
-            >
-              Retry {queued} queued
+            <button className="link" onClick={() => run(false)} disabled={busy}>
+              Retry {queued} waiting
             </button>
           )}
           {msg && (
-            <p className="text-xs" style={{ color: colors.inkFaint }}>
+            <p className="small strong" role="status">
               {msg}
             </p>
           )}
-          <p className="text-[11px] italic" style={{ color: colors.inkFaint }}>
-            New workouts sync automatically when you tap Log Workout. This URL and token stay on this device.
-          </p>
+          <p className="small">New workouts sync when you finish them. The URL and token stay on this phone.</p>
         </div>
       )}
     </div>

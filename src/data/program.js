@@ -6,14 +6,19 @@
 // Program fields:
 //   id, name, tagline       -> id is saved with every session; never change it
 //   targetMinutes           -> session clock turns red past this
-//   fullNote, shortTime, shortKeeps -> text under the FULL / SHORT toggle
+//   minutes                 -> { full, short } shown on Today
+//   singleMode: true        -> one version of each day, no Full/Short switch
 //   warmup                  -> optional checklist [{ name, note }] for every day
 //                              (a day can add its own with `warmup`)
-//   weeks, afterBlock       -> optional week-by-week plan [{ phase, note, maxSets }]
+//   recovery, recoveryMinutes -> optional checklist after the last set [{ name, note, sec }]
+//   weekCount               -> plan length in weeks, when there is no `weeks`
+//   weeks, afterBlock       -> optional week-by-week plan [{ phase, note, maxSets, accessorySets }]
 //   coach: true             -> opens on the next day in the rotation and says when
 //                              a lift has earned more weight
 //   notes                   -> optional "how to run it" list [{ title, text }]
 //   days                    -> { day1: { label, title, cooldown, exercises }, ... }
+//
+// Photos, instructions, equipment and swap choices: ./exerciseInfo.js
 //
 // Optional exercise fields:
 //   timed: true       -> text input for time (e.g. "40s") instead of weight/reps
@@ -40,14 +45,15 @@ export function getProgram(id) {
 }
 
 // Exercises for a day in the given mode ("full" | "short"), with Short-mode
-// set counts applied.
-// `maxSets` caps every exercise during a recovery week (see `weeks`).
-export function exercisesFor(program, dayId, mode, maxSets) {
+// set counts applied. `cap` is the week entry: maxSets limits main lifts and
+// accessorySets (or maxSets) limits the rest during a recovery week.
+export function exercisesFor(program, dayId, mode, cap) {
   return program.days[dayId].exercises
     .filter((ex) => mode !== "short" || ex.short !== false)
     .map((ex) => {
       let sets = mode === "short" && ex.shortSets ? ex.shortSets : ex.sets;
-      if (maxSets) sets = Math.min(sets, maxSets);
+      const limit = cap && ((!ex.main && cap.accessorySets) || cap.maxSets);
+      if (limit) sets = Math.min(sets, limit);
       return sets === ex.sets ? ex : { ...ex, sets };
     });
 }
@@ -62,11 +68,11 @@ export function sessionsFor(history, programId) {
 // Which week of the block you're in. Counted in sessions (3 = one week), so a
 // missed week pauses the plan instead of skipping ahead.
 export function weekInfo(program, sessionCount) {
-  if (!program.weeks) return null;
-  const total = program.weeks.length;
+  const total = program.weeks ? program.weeks.length : program.weekCount;
+  if (!total) return null;
   const n = Math.floor(sessionCount / Object.keys(program.days).length) + 1;
-  if (n > total) return { ...program.afterBlock, number: total, total, done: true };
-  return { ...program.weeks[n - 1], number: n, total, done: false };
+  if (n > total) return { ...(program.afterBlock || {}), number: total, total, done: true };
+  return { ...(program.weeks ? program.weeks[n - 1] : {}), number: n, total, done: false };
 }
 
 // Suggested starting weight for a lift that has a cousin in another program:
@@ -96,16 +102,16 @@ export function earnedMore(ex, history) {
   const last = history.find((h) => (h.sets || []).some((s) => s.exerciseId === ex.id));
   if (!last) return null;
   const sets = last.sets.filter((s) => s.exerciseId === ex.id);
-  const top = Math.max(...(ex.reps.match(/\d+/g) || []).map(Number));
+  const top = Math.max(...(String(ex.reps).match(/\d+/g) || []).map(Number));
   const w = Number(sets[0].weight);
   const ok = sets.length >= 2 && w > 0 && sets.every((s) => Number(s.weight) === w && Number(s.reps) >= top);
   return ok ? { from: w, reps: top } : null;
 }
 
 // Next day in the rotation, picking up after the last logged one.
-export function nextDay(program, history) {
+export function nextDay(program, sessions) {
   const ids = Object.keys(program.days);
-  const last = sessionsFor(history, program.id)[0];
+  const last = sessions[0];
   return last ? ids[(ids.indexOf(last.dayId) + 1) % ids.length] : ids[0];
 }
 
@@ -145,21 +151,6 @@ export function restLabel(ex, visible) {
   return r === 120 ? "rest 2 min" : "rest 90s";
 }
 
-// What to do after finishing set `setIdx` of `ex` (for the rest bar).
-export function nextUp(ex, setIdx, visible) {
-  const group = supersetGroup(ex, visible);
-  if (group) {
-    const gi = group.findIndex((e) => e.id === ex.id);
-    if (gi < group.length - 1) return group[gi + 1];
-    if (setIdx + 1 < group[0].sets) return group[0];
-    const lastIdx = visible.findIndex((e) => e.id === ex.id);
-    return visible.slice(lastIdx + 1).find((e) => !e.filler) || null;
-  }
-  if (setIdx + 1 < ex.sets) return ex;
-  const i = visible.findIndex((e) => e.id === ex.id);
-  return visible.slice(i + 1).find((e) => !e.filler) || null;
-}
-
 // Startup check: every program should include at least one VMO exercise.
 PROGRAMS.forEach((p) => {
   const hasVmo = Object.values(p.days).some((d) => d.exercises.some((e) => e.tags && e.tags.includes("vmo")));
@@ -167,15 +158,3 @@ PROGRAMS.forEach((p) => {
     console.warn(`Maceta: no exercise in "${p.name}" is tagged 'vmo'. Add at least one VMO-focused exercise.`);
   }
 });
-
-export const COLORS = {
-  paper: "#EDE8DC",
-  paperDark: "#E0D9C6",
-  ink: "#26271F",
-  inkFaint: "#6B6B5C",
-  olive: "#57603E",
-  oliveDark: "#3E4530",
-  rust: "#A6432E",
-  steel: "#4A5A63",
-  line: "#C9C0A8",
-};

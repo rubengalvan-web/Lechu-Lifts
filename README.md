@@ -1,82 +1,55 @@
 # Maceta
 
-A mobile-first PWA workout tracker for 3-day/week strength programs, with more than one program to switch between. "Field log" / military logbook look — cream paper, olive/rust/ink palette, stencil headers, rubber-stamp "COMPLETE" animation on finishing a session.
+A mobile-first workout tracker (PWA) for 3-day/week strength programs. One tap logs a set, with last time's numbers already filled in.
 
-Built with Vite + React + Tailwind, installable to your phone's home screen, works fully offline with no backend — all data lives in your browser's `localStorage` on your device.
+React + Vite, works offline, no backend: everything is saved in your phone's browser storage.
 
-## Features
+## How it works
 
-- Multiple local profiles — anyone can add their name and log their own workouts on the same device, no login required (see below)
-- Several programs: switch from the program bar in the header; each keeps its own weights, in-progress sessions and history
-- Day I / II / III tabs, each with its own exercise list, sets, weight/reps inputs
-- Progress bar + set-completion tracking per day
-- In-progress session is saved automatically as you go (switch days without losing data)
-- "Log Workout" saves a session to history with total volume, then resets the day
-- Dedicated Progress view: overall volume trend plus a per-lift trend chart for every exercise, grouped by day
-- History log of past sessions, exportable as CSV
-- Installable as a PWA (Add to Home Screen on iPhone/Android), works offline
-- Workout program lives in one editable data file — no component code changes needed to tweak exercises
-
-## Profiles
-
-The first time the app loads, it asks "Who's logging?" — enter a name to create your first profile. Tap the name chip in the top-right of the header to switch profiles or add another one (e.g. if a friend wants to use the same phone/tablet to log their own sessions). Each profile's active session and history are stored under their own key in `localStorage`, completely separate from other profiles on the same device.
-
-This is local-only — there's no login and no sync between devices. Profiles are just a lightweight way to keep multiple people's logs from overwriting each other on one shared device. If you need real accounts people can log into from their own phones, see the note in "Data & privacy" below about swapping in a backend.
-
-## Project structure
-
-```
-maceta/
-├── index.html
-├── vite.config.js          # PWA plugin config (manifest, service worker/offline caching)
-├── tailwind.config.js
-├── public/
-│   ├── favicon.svg
-│   ├── apple-touch-icon.png
-│   └── icons/               # PWA icons (192, 512, 512 maskable)
-└── src/
-    ├── main.jsx
-    ├── index.css
-    ├── App.jsx              # UI + logic (log view, profile switcher, view toggle)
-    ├── data/
-    │   ├── program.js        # Program list + shared rules (rest, supersets, weeks)
-    │   └── programs/         # <-- Edit these to change exercises/sets/reps/days
-    ├── components/
-    │   ├── ProgramPicker.jsx # Program switcher in the header
-    │   ├── ProgramGuide.jsx  # Week banner, warm-up checklist, program notes
-    │   ├── ProgressView.jsx  # Progress tab: trend charts + session history + CSV export
-    │   └── TrendChart.jsx    # Small dependency-free SVG bar chart
-    └── lib/
-        ├── storage.js        # localStorage persistence layer
-        └── profiles.js       # Local profile list + "current profile" helpers
-```
+- **Today:** pick a day and tap Start workout. The next day in the rotation is already selected.
+- **Workout:** one exercise at a time. Log set saves it, starts the prescribed rest and gets the next set ready. Supersets switch partners for you.
+- **Leave any time.** One workout stays open, with your half-typed numbers, clock and rest timer, through refreshes and phone locks.
+- **Swap:** programmed alternatives only. Each variation keeps its own history.
+- **Overview:** tap the workout title to jump, skip, resume, finish early or discard.
+- **Progress:** plan weeks, days trained, charts and records per lift, and every past workout.
+- **Avatar:** people, programs, lb/kg, rest, sound, photos, CSV export, Google Sheets sync.
 
 ## Programs
 
 | Program | File | What it is |
 | --- | --- | --- |
-| **Raíz** | `src/data/programs/raiz.js` | 8 weeks, 60 min with warm-up. Two big lifts a day plus hips, core and back; recovery in weeks 5 and 8. |
-| **Full-Body Strength** | `src/data/programs/fullBody.js` | The original program (~45 min). |
+| **Raíz** | `src/data/programs/raiz.js` | 8 weeks, one version. 45 min with warm-up, then 15 min of massage and stretching. Lighter in weeks 5 and 8. |
+| **Full-Body Strength** | `src/data/programs/fullBody.js` | The original program, Full (45 min) or Short (35 min). |
 
-Tap the program bar under the title to switch. Nothing is deleted when you do. Sessions logged before programs existed count as Full-Body Strength.
+Weeks are counted in sessions (3 = 1 week), so missed days pause the plan. Restarting a program resets the week and keeps all history.
 
-Raíz's week is counted in sessions (3 sessions = 1 week), so missed days pause the plan. Recovery weeks cap every exercise at 2 sets. The app opens on the next day in the rotation, and tells you to add 5 lb once every set of a lift hit the top of its range. "Start around" weights come from your best recent set of the matching lift in the other program.
+**Edit a program:** change its file in `src/data/programs/`. Every field is explained at the top of `src/data/program.js`. **Add one:** copy a file, give it a new `id` and new exercise ids, add it to `PROGRAMS`, and describe its exercises in `src/data/exerciseInfo.js`. Never change the ids of something you've logged.
 
-**Add a program:** copy a file in `src/data/programs/`, give it a new `id` and new exercise ids, and add it to `PROGRAMS` in `src/data/program.js`. Never change the ids of a program you have logged.
+**Rest rules:** main lifts 2 min, other straight sets 90s, supersets 75s after each round, "between sets" work none.
 
-## Editing your workout program
+## Project structure
 
-Open the program's file in `src/data/programs/`. Each day is a key (`day1`, `day2`, `day3`, ...) with a `label`, `title`, `cooldown`, and `exercises` array, listed in the order you do them. Add, remove, or edit exercises there — no other file needs to change. Optional exercise fields (all documented at the top of `src/data/program.js`):
+```
+src/
+├── App.jsx                 # Loads and saves data, decides which screen shows
+├── index.css               # Design tokens and all styles
+├── data/
+│   ├── program.js          # Program list + shared rules (rest, weeks, starting weights)
+│   ├── exerciseInfo.js     # Photos, instructions, equipment, swap choices
+│   └── programs/           # The workouts
+├── lib/
+│   ├── session.js          # The open workout: log, undo, swap, skip, rest, finish
+│   ├── stats.js            # Records, charts, plan progress
+│   ├── format.js           # lb/kg and text formatting
+│   ├── device.js           # Sound, vibration, screen on, keyboard
+│   ├── storage.js, profiles.js, sheets.js
+└── components/             # One file per screen or sheet
+public/ex, public/fonts     # Photos and fonts, stored locally so they work offline
+```
 
-- `timed: true` — time input (e.g. "40s") instead of weight/reps; `repsOnly: true` — reps only (bands/bodyweight)
-- `superset: "A1"` — shows "(Superset A1)" in the title; partners share the letter and sit next to each other
-- `filler: "between bench sets"` — done during another lift's rest
-- `short: false` / `shortSets: 2` — hide the exercise, or use fewer sets, in **Short** mode
-- `tags: ["vmo"]` — VMO badge (the app warns in the console if no exercise has it)
+Weights are always stored in lb; kg is a display setting.
 
-**Time budget (Full-Body Strength):** each day is capped at 4 blocks (a straight-set main lift or a superset ≈ 10 min) to keep lifting at ~40–45 min. Rest rules are automatic: `main: true` lifts 2 min, other straight sets 90s, supersets no rest between partners and 75s after each round, fillers none. Each exercise note shows its rest. The **session clock** starts at your first checked set and turns red past the program's `targetMinutes`; checking a set starts a **rest countdown** bar at the bottom (with what's next and a Skip button). Session length is saved in history.
-
-**Full / Short:** the toggle next to the set counter switches plans per profile. In Raíz, Short drops the second superset. In Full-Body Strength, Short drops the optional accessories (Lat Pulldown, Plank, Pallof, Dead Bug) and trims incline press to 2 sets while keeping all back and VMO work.
+**Photos:** most come from [free-exercise-db](https://github.com/yuhonas/free-exercise-db) (public domain dedication), converted to black and white. The squat and knee-extension crops come from the 2.0 UX spec. To replace one, save a file with the same name in `public/ex/`. Exercises without a matching photo show an icon. Fonts (Anton, Inter, IBM Plex Mono) are under the SIL Open Font License.
 
 ## Local development
 
@@ -147,7 +120,7 @@ Every logged workout can be appended to a Google Sheet. It's one-way (app → Sh
 1. Create a blank Google Sheet. Open **Extensions → Apps Script**.
 2. Replace the contents of `Code.gs` with `google-apps-script/Code.gs` from this repo, and change `TOKEN` to a long random string.
 3. **Deploy → New deployment → Web app.** Execute as: **Me**. Who has access: **Anyone**. Deploy, authorize when prompted, and copy the URL ending in `/exec`.
-4. In Maceta, open **Progress → Google Sheets Sync**, paste the URL and the same token, and tap **Sync all history** (backfills what you've already logged). New workouts then sync automatically on **Log Workout**; if you're offline they queue and retry.
+4. In Maceta, tap your initial → **Google Sheets sync**, paste the URL and the same token, and tap **Sync all history** (backfills what you've already logged). New workouts then sync automatically when you finish them; if you're offline they queue and retry.
 
 If you edit the script later, redeploy via **Deploy → Manage deployments → Edit → New version**.
 

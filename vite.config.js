@@ -19,9 +19,9 @@ export default defineConfig({
       manifest: {
         name: "Maceta",
         short_name: "Maceta",
-        description: "Strength program tracker — field log style workout logging.",
-        theme_color: "#3E4530",
-        background_color: "#EDE8DC",
+        description: "Strength program tracker. Log a set in one tap.",
+        theme_color: "#F7F4EC",
+        background_color: "#F7F4EC",
         display: "standalone",
         orientation: "portrait",
         start_url: BASE,
@@ -46,27 +46,7 @@ export default defineConfig({
         ],
       },
       workbox: {
-        globPatterns: ["**/*.{js,css,html,ico,png,svg,woff2}"],
-        runtimeCaching: [
-          {
-            urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
-            handler: "CacheFirst",
-            options: {
-              cacheName: "google-fonts-stylesheets",
-            },
-          },
-          {
-            urlPattern: /^https:\/\/fonts\.gstatic\.com\/.*/i,
-            handler: "CacheFirst",
-            options: {
-              cacheName: "google-fonts-webfonts",
-              expiration: {
-                maxEntries: 10,
-                maxAgeSeconds: 60 * 60 * 24 * 365,
-              },
-            },
-          },
-        ],
+        globPatterns: ["**/*.{js,css,html,ico,png,svg,webp,woff2}"],
       },
       devOptions: {
         enabled: false,

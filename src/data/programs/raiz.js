@@ -1,20 +1,29 @@
-// Program 2: Raíz ("root"). 8 weeks, 3 days/week, 60 minutes door to door.
+// Program 2: Raíz ("root"). 8 weeks, 3 days/week, one version (no Full/Short).
+// 45 minutes of training with the warm-up included, then 15 minutes of recovery.
 //
 // Built for: 5:30 am starts, cranky knees and back, stalled main lifts.
 // Two big lifts a day stay; everything around them trains hips, core and back.
 
-const COOLDOWN =
-  "Half-kneeling hip-flexor stretch 30s/side · Doorway pec stretch 30s/side · 5 slow breaths on your back, feet up on a bench";
+// 15 minutes, done after the last set. `sec` is the timer length for the item.
+const RECOVERY = [
+  { name: "Glute massage", note: "Ball, roller or massage gun · 1 min/side", sec: 120 },
+  { name: "Quad and outer-thigh massage", note: "Roller or massage gun · 1 min/side", sec: 120 },
+  { name: "Upper-back roll", note: "Shoulder blades only, never the lower back", sec: 120 },
+  { name: "Half-kneeling hip-flexor stretch", note: "Squeeze the back glute · 1 min/side", sec: 120 },
+  { name: "Figure-four glute stretch", note: "On your back · 1 min/side", sec: 120 },
+  { name: "Hamstring stretch with a strap", note: "On your back, other leg flat · 1 min/side", sec: 120 },
+  { name: "Doorway chest stretch", note: "30s/side", sec: 60 },
+  { name: "Slow breathing, feet up on a bench", note: "In for 4, out for 6", sec: 120 },
+];
 
 export const raiz = {
   id: "raiz",
   name: "Raíz",
-  tagline: "Hips, core + back · 3 sessions/week · 60 min",
-  targetMinutes: 60,
+  tagline: "Hips, core + back · 3 sessions/week · 45 min + 15 min recovery",
+  targetMinutes: 45,
+  minutes: { full: 45 },
+  singleMode: true,
   coach: true,
-  fullNote: "the complete workout, under 60 min with warm-up. Late start? Switch to SHORT.",
-  shortTime: "~40–45 min with warm-up",
-  shortKeeps: "Both big lifts and the first superset stay. Never skip the warm-up to save time.",
 
   warmup: [
     { name: "Incline walk or easy bike, sitting tall", note: "3 min · finish lightly sweating" },
@@ -23,18 +32,23 @@ export const raiz = {
     { name: "Lateral Band Walk", note: "10 steps/side · band above knees" },
   ],
 
+  warmupMinutes: 7,
+  recovery: RECOVERY,
+  recoveryMinutes: 15,
+
   weeks: [
     { phase: "RESET", note: "Light on purpose. Finish every big set with 4 reps left in the tank." },
     { phase: "RESET", note: "Same weights, cleaner reps. Add 5 lb only if everything was pain-free." },
     { phase: "BUILD", note: "Finish sets with 2–3 reps left. All sets hit the top of the range? Add 5 lb next time." },
     { phase: "BUILD", note: "Keep adding 5 lb when you earn it. Accessories: add reps first, then weight." },
-    { phase: "RECOVER", note: "2 sets of everything, same weights as last week. This is where you catch up on recovery.", maxSets: 2 },
+    { phase: "RECOVER", note: "2 sets of the big lifts, 1 of everything else, same weights as last week.", maxSets: 2, accessorySets: 1 },
     { phase: "PUSH", note: "Finish big sets with 2 reps left. Aim to pass your week 4 weights." },
     { phase: "PUSH", note: "Finish big sets with 1–2 reps left. Never grind a rep." },
     {
       phase: "RETEST",
-      note: "2 sets of everything. If the last 2 weeks were pain-free, make set 2 of each big lift a strong one, 1–2 reps left.",
+      note: "2 sets of the big lifts, 1 of everything else. If the last 2 weeks were pain-free, make set 2 of each big lift a strong one, 1–2 reps left.",
       maxSets: 2,
+      accessorySets: 1,
     },
   ],
   afterBlock: {
@@ -65,7 +79,7 @@ export const raiz = {
     },
     {
       title: "Recovery",
-      text: "Leave a day between sessions. On off days walk 20–30 min. At work, stand up every hour. Sleep comes first: after a bad night, do SHORT.",
+      text: "Leave a day between sessions. On off days walk 20–30 min. At work, stand up every hour. After a bad night, keep last session's weights.",
     },
     {
       title: "Picking up the kids",
@@ -78,7 +92,6 @@ export const raiz = {
       label: "DAY I",
       title: "Squat + Press",
       warmup: [{ name: "Bodyweight Box Squat", note: "8 slow reps, then ramp up the bar" }],
-      cooldown: COOLDOWN,
       exercises: [
         {
           id: "rz_boxsquat",
@@ -102,7 +115,7 @@ export const raiz = {
         {
           id: "rz_csrow",
           name: "Chest-Supported Dumbbell Row",
-          sets: 3,
+          sets: 2,
           reps: "10–12",
           note: "Upper back with no load on the lower back",
           superset: "A1",
@@ -110,7 +123,7 @@ export const raiz = {
         {
           id: "rz_sideplank",
           name: "Side Plank",
-          sets: 3,
+          sets: 2,
           reps: "20–30s/side",
           note: "Side core + outer hip",
           timed: true,
@@ -125,7 +138,6 @@ export const raiz = {
           note: "Stop at a straight line · bodyweight first",
           repsOnly: true,
           superset: "B1",
-          short: false,
           swap: "Back: bird dog, 6/side with 5s holds",
         },
         {
@@ -137,7 +149,6 @@ export const raiz = {
           repsOnly: true,
           tags: ["vmo"],
           superset: "B2",
-          short: false,
         },
       ],
     },
@@ -145,7 +156,6 @@ export const raiz = {
       label: "DAY II",
       title: "Hips + Back",
       warmup: [{ name: "Single-Leg Glute Bridge", note: "6/side, then ramp up the hip thrust" }],
-      cooldown: COOLDOWN,
       exercises: [
         {
           id: "rz_hipthrust",
@@ -169,7 +179,7 @@ export const raiz = {
         {
           id: "rz_dbrow",
           name: "Single-Arm Dumbbell Row",
-          sets: 3,
+          sets: 2,
           reps: "10–12/side",
           note: "Hand on the bench, hips square",
           superset: "A1",
@@ -178,7 +188,7 @@ export const raiz = {
         {
           id: "rz_deadbug",
           name: "Dead Bug",
-          sets: 3,
+          sets: 2,
           reps: "6–8/side",
           note: "Slow · lower back stays pressed down",
           repsOnly: true,
@@ -192,7 +202,6 @@ export const raiz = {
           note: "Glutes + VMO · low box, 3s down, no push off the back foot",
           tags: ["vmo"],
           superset: "B1",
-          short: false,
           swap: "Knee: Spanish squat hold, 30–45s",
         },
         {
@@ -203,7 +212,6 @@ export const raiz = {
           note: "Resist the twist · band on the rack",
           repsOnly: true,
           superset: "B2",
-          short: false,
         },
       ],
     },
@@ -211,7 +219,6 @@ export const raiz = {
       label: "DAY III",
       title: "Hinge + Carry",
       warmup: [{ name: "Hip Hinge with a Dowel", note: "8 reps · head, back, hips on the stick, then ramp up" }],
-      cooldown: COOLDOWN,
       exercises: [
         {
           id: "rz_trapbar",
@@ -234,7 +241,7 @@ export const raiz = {
         {
           id: "rz_cablerow",
           name: "Seated Cable Row",
-          sets: 3,
+          sets: 2,
           reps: "10–12",
           note: "Sit tall · 1s squeeze",
           superset: "A1",
@@ -243,7 +250,7 @@ export const raiz = {
         {
           id: "rz_carry",
           name: "Suitcase Carry",
-          sets: 3,
+          sets: 2,
           reps: "30/side",
           note: "30 steps each side · one dumbbell, don't lean · the kid-carrying lift",
           carry: true,
@@ -256,7 +263,6 @@ export const raiz = {
           reps: "12–15/side",
           note: "Side glutes · keeps the knee tracking straight",
           superset: "B1",
-          short: false,
         },
         {
           id: "rz_facepull",
@@ -265,7 +271,6 @@ export const raiz = {
           reps: "12–15",
           note: "Rear delts / upper back · same cable",
           superset: "B2",
-          short: false,
         },
       ],
     },

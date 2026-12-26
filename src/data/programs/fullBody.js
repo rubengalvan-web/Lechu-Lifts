@@ -10,9 +10,8 @@ export const fullBody = {
   name: "Full-Body Strength",
   tagline: "Full-body program · 3 sessions/week",
   targetMinutes: 45,
-  fullNote: "the complete workout, ~40–45 min. Busy day? Switch to SHORT.",
-  shortTime: "~30–35 min for busy days",
-  shortKeeps: "Back and knee work stay.",
+  minutes: { full: 45, short: 35 },
+  weekCount: 4,
   days: {
     day1: {
       label: "DAY I",
